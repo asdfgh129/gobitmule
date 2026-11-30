@@ -130,3 +130,41 @@ func TestLocalDownloaderRejectsDirectory(t *testing.T) {
 		t.Fatalf("directory must be rejected, got %v", err)
 	}
 }
+
+func TestLocalFileDownloaderOpenErrors(t *testing.T) {
+	root := t.TempDir()
+	full := &core.Resource{Kind: core.KindED2K, Identity: core.ProtocolIdentity{ED2KFileHash: strings.Repeat("ab", 16)}}
+	// No files -> primaryFile error.
+	if _, _, err := NewLocalFileDownloader(root).Open(context.Background(), full); err == nil {
+		t.Fatal("resource with no files must fail")
+	}
+	// Unconfigured root and nil downloader.
+	if _, _, err := (*LocalFileDownloader)(nil).Open(context.Background(), ed2kResource(1)); err == nil {
+		t.Fatal("nil downloader must fail")
+	}
+	if _, _, err := NewLocalFileDownloader("").Open(context.Background(), ed2kResource(1)); err == nil {
+		t.Fatal("empty root must fail")
+	}
+	// Path guard rejection (traversal).
+	r := ed2kResource(1)
+	r.Files[0].Path = "../outside.bin"
+	if _, _, err := NewLocalFileDownloader(root).Open(context.Background(), r); err == nil {
+		t.Fatal("traversal path must be rejected")
+	}
+	// Missing file -> network-classified error.
+	r = ed2kResource(1)
+	r.Files[0].Path = "missing.bin"
+	if _, _, err := NewLocalFileDownloader(root).Open(context.Background(), r); err == nil {
+		t.Fatal("missing file must fail")
+	}
+	// Directory instead of a file.
+	if err := os.Mkdir(filepath.Join(root, "adir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r = ed2kResource(1)
+	r.Files[0].Path = "adir"
+	if _, _, err := NewLocalFileDownloader(root).Open(context.Background(), r); err == nil ||
+		!strings.Contains(err.Error(), "directory") {
+		t.Fatalf("directory path error = %v", err)
+	}
+}

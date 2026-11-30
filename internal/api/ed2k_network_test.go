@@ -131,3 +131,61 @@ func TestED2KNetworkRoutes(t *testing.T) {
 		t.Fatalf("bootstrap kad from peers: status=%d called=%v", bootstrapped.StatusCode, fake.bootstrappedKadPeer)
 	}
 }
+
+// TestED2KNetworkHandlersMissingProvider covers the requireNetwork guard in
+// every eD2k console handler. A Server with no provider must return 503 for
+// all routes, not just GET /servers.
+func TestED2KNetworkHandlersMissingProvider(t *testing.T) {
+	s := New(Options{})
+	for name, fn := range map[string]http.HandlerFunc{
+		"getServers":        s.getED2KServers,
+		"addServer":         s.addED2KServer,
+		"removeServer":      s.removeED2KServer,
+		"connectServer":     s.connectED2KServer,
+		"disconnectServers": s.disconnectED2KServers,
+		"getKad":            s.getED2KKad,
+		"updateFromPeers":   s.updateServersFromPeers,
+		"bootstrapKad":      s.bootstrapKadFromPeers,
+		"addKadNode":        s.addED2KKadNode,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			fn(rec, httptest.NewRequest(http.MethodPost, "/api/v1/ed2k/x", nil))
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", rec.Code)
+			}
+		})
+	}
+}
+
+// TestED2KNetworkValidationBranches covers malformed bodies and missing
+// addresses on handlers that do have a provider.
+func TestED2KNetworkValidationBranches(t *testing.T) {
+	s := New(Options{Network: &fakeED2KNetwork{}})
+	for name, tc := range map[string]struct {
+		fn   http.HandlerFunc
+		body string
+	}{
+		"addServer bad json":    {s.addED2KServer, `{`},
+		"addServer no address":  {s.addED2KServer, `{}`},
+		"connect bad json":      {s.connectED2KServer, `{`},
+		"connect no address":    {s.connectED2KServer, `{}`},
+		"addKadNode bad json":   {s.addED2KKadNode, `{`},
+		"addKadNode no address": {s.addED2KKadNode, `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/ed2k/x", bytes.NewBufferString(tc.body))
+			tc.fn(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+	// DELETE without an address query parameter.
+	rec := httptest.NewRecorder()
+	s.removeED2KServer(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/ed2k/servers", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("remove without address = %d, want 400", rec.Code)
+	}
+}

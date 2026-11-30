@@ -16,6 +16,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ### Added
+- **覆盖率债清零：全部 gated 包达标（2026-11-30）**：为 6 个此前低于阈值的包补齐离线单测，
+  `make cover` 严格门禁恢复全绿。补测全部为零网络的纯函数 / 本地文件系统 / 离线引擎构造：
+  - `internal/app` 51.1% → **80.9%**：eD2k Web 控制台 adapter 的 server.met 增删、配置变更重启、
+    活跃引擎状态与 KAD 节点注入、action 方法分支；浏览器自动打开的错误路径；
+    SeedingObserver 日志分支。测试用端口 0 / `RegisterActiveClient` 保证不联网。
+  - `internal/security` 86.6% → **90.0%**：SSRFGuard 的 DNS 失败、DialContext 重试与重定向
+    限制分支，FTP 数据通道真实本地拨号，文件凭据后端与路径守卫边界。
+  - `internal/api` 78.3% → **83.1%**：JSON-RPC handler 的 parse/batch/参数校验分支，
+    eD2k 网络 handler 的 503 守卫与输入校验。
+  - `internal/transport/ed2k` 71.2% → **88.4%**：默认引擎工厂离线构造、进度/上传上报
+    纯函数、本地文件下载器错误分支。
+  - `internal/config` 73.4% → **81.5%**、`internal/scheduler` 79.5% → **81.5%**：
+    带宽窗口解析与调度纯函数全面覆盖。
+  - 阈值口径不变（`docs/12` §8）：core / security ≥ 90%，其余 gated 包 ≥ 80%。
 - **查源证据补强：热门哈希替代固定 ISO，8/8 在线服务器回 `0x9B`（2026-11-28）**：
   - `docs/26` 升 v1.5、新增 §4.8。此前固定 ISO 哈希（`1565D4…C90`）查源 9 台只有 3 台
     回 `0x9B`，§4.7 只推测「更像是目标哈希在那些服务器上没有可用源」。本轮改造探针：

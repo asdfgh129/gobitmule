@@ -292,11 +292,11 @@ func TestRPCGetGlobalOption(t *testing.T) {
 // malformed unit string. (Rate reading is confined to config — check_arch 4.)
 func TestRateToAria2(t *testing.T) {
 	cases := map[string]string{
-		"8MiB/s": strconv.FormatInt(8<<20, 10),
+		"8MiB/s":   strconv.FormatInt(8<<20, 10),
 		"512KiB/s": strconv.FormatInt(512<<10, 10),
-		"0": "0",
-		"": "0",
-		"garbage": "0",
+		"0":        "0",
+		"":         "0",
+		"garbage":  "0",
 	}
 	for in, want := range cases {
 		down, _ := config.GlobalConfig{MaxDownloadRate: in}.Aria2GlobalLimits()
