@@ -44,6 +44,12 @@ const (
 	// Quarantine grows per strike: 2 min, 4 min, 6 min ... so a dead endpoint
 	// leaves the rotation after two attempts instead of ten.
 	deadSourceCooldownStep = 120 // seconds
+	// deadSourceMaxStrikes caps the escalation. Without a cap a source that
+	// keeps failing over a multi-day transfer reaches 120s * 20 = 40 min (or
+	// more) of quarantine, which is indistinguishable from "the source pool
+	// dried up and never recovered" — the symptom disappears only after a
+	// daemon restart clears the counters. 6 strikes = 12 min worst case.
+	deadSourceMaxStrikes = 6
 )
 
 type PeerSpeed int
@@ -387,7 +393,18 @@ func (p *PeerConnection) markDeadSourceIfNeeded(ec BaseErrorCode) {
 	if now > p.connectStarted+Seconds(deadSourceHandshakeWindow) {
 		return
 	}
+	// Decay: reaching this point again means the previous quarantine already
+	// expired and the source failed another handshake. Restart the escalation
+	// from one strike instead of stacking strikes forever; otherwise a source
+	// that is merely offline for a while is punished with a cooldown that grows
+	// without bound and it never returns to the rotation.
+	if p.peerInfo.DeadUntil != 0 && now >= p.peerInfo.DeadUntil {
+		p.peerInfo.DeadStrikes = 0
+	}
 	p.peerInfo.DeadStrikes++
+	if p.peerInfo.DeadStrikes > deadSourceMaxStrikes {
+		p.peerInfo.DeadStrikes = deadSourceMaxStrikes
+	}
 	wait := Seconds(int64(deadSourceCooldownStep * p.peerInfo.DeadStrikes))
 	p.peerInfo.DeadUntil = now + wait
 	debugPeerf("peer %s quarantined as dead source strikes=%d until=%dms",
@@ -1795,7 +1812,12 @@ func (p *PeerConnection) hasStalledDownloadRequest(now int64) bool {
 func (p *PeerConnection) ReceiveCompressedData(header protocol.PacketHeader, offset, compressedLength int64, payloadSize int) {
 	block := data.MakePieceBlock(offset)
 	pb := p.GetDownloading(block)
-	if pb != nil && len(pb.Buffer) == 0 {
+	if pb != nil {
+		// eMule splits one compressed block over several <=10 KiB frames
+		// (CUpDownClient::CreatePackedPackets) and every frame repeats the same
+		// total compressed size, so this is stable across frames and must be set
+		// even when the block was already touched: the uncompressed default is
+		// the full block size, which a compressed payload never reaches.
 		pb.DataSize = compressedLength
 	}
 	beginOffset := offset
@@ -1859,11 +1881,15 @@ func (p *PeerConnection) ReceivePendingData() {
 	if p.recvPos < int(p.recvReq.Length) {
 		return
 	}
-	// A SendingPart frame carries at most 10240 bytes (eMule MAX_FRAGMENT_SIZE),
-	// so finishing one frame only completes the block when the block itself is
-	// small enough. Keep the block pending and wait for the remaining fragments
-	// instead of treating the fragment end as a damaged block.
-	if !p.recvReqCompressed && pb.Received < pb.DataSize {
+	// A SendingPart frame carries at most 10240 bytes (eMule MAX_FRAGMENT_SIZE)
+	// and a compressed block is split the same way, so finishing one frame only
+	// completes the block when the block itself fits in that frame. Wait for the
+	// remaining fragments instead of treating the frame end as a damaged block.
+	// Skipping this for compressed blocks closed the connection (code=11) after
+	// the first 10 KiB of every compressed block: that is why sources looked
+	// dead after a few seconds and why throughput never exceeded ~10 KiB per
+	// connection.
+	if pb.Received < pb.DataSize {
 		p.transferringData = false
 		p.continueBufferedIncoming()
 		return

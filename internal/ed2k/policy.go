@@ -153,6 +153,16 @@ func (p *Policy) FindConnectCandidate(sessionTime int64) *Peer {
 		if p.roundRobin >= len(p.peers) {
 			p.roundRobin = 0
 		}
+		// A source whose quarantine already expired has served its penalty.
+		// Return its strike budget, otherwise FailCount keeps growing for the
+		// whole process lifetime and IsConnectCandidate rejects the endpoint
+		// permanently (FailCount > 10) — only a daemon restart cleared it, which
+		// is why the pool looked healthier right after a restart. This must run
+		// before the value copy below, since every later check reads `pe`.
+		if pe := p.peers[p.roundRobin]; pe.DeadUntil != 0 && pe.DeadUntil <= sessionTime {
+			p.peers[p.roundRobin].DeadUntil = 0
+			p.peers[p.roundRobin].FailCount = 0
+		}
 		pe := p.peers[p.roundRobin]
 		current := p.roundRobin
 		if len(p.peers) > MaxPeerListSize {
@@ -177,7 +187,12 @@ func (p *Policy) FindConnectCandidate(sessionTime int64) *Peer {
 		if candidate != -1 && p.ComparePeers(p.peers[candidate], pe) {
 			continue
 		}
-		if pe.NextConnection != 0 && pe.NextConnection < sessionTime {
+		// NextConnection is a future deadline ("waiting" in the client list, see
+		// idleSourceState); only a deadline still in the future blocks the
+		// candidate. The previous `<` inverted it: any source carrying a past
+		// deadline was skipped forever, so a resume file that stored one old
+		// timestamp silently removed that source from every later run.
+		if pe.NextConnection != 0 && pe.NextConnection > sessionTime {
 			continue
 		}
 		// Dead-source quarantine: a stale publication keeps re-adding the same
