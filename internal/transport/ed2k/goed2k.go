@@ -42,6 +42,14 @@ type statusHandle interface {
 	GetStatus() goed2k.TransferStatus
 }
 
+// pauseHandle is the optional pause/Resume view of a real engine handle. Fake
+// handles in offline tests implement only transferHandle, so this stays a
+// separate capability check rather than widening transferHandle.
+type pauseHandle interface {
+	IsPaused() bool
+	Resume()
+}
+
 // reportEngineProgress samples the engine's byte counter and forwards it. It
 // returns the sampled value so callers can log changes without a second call.
 //
@@ -320,6 +328,19 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 	if err != nil {
 		_ = eng.Stop()
 		return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "goed2k AddLink failed: %v", err)
+	}
+	// A resumed engine state may persist pause=true from a previous session
+	// (the engine autosaves its transfer state every 10s). Reaching open() means
+	// ud's scheduler has dispatched this task as active, so a paused engine
+	// transfer is a stale snapshot, not a user intent: its connection pump stays
+	// stopped while the task shows Running and never resumes. Clear it here so
+	// the transfer starts pulling sources again.
+	if ph, ok := handle.(pauseHandle); ok && ph.IsPaused() {
+		ph.Resume()
+		if d.cfg.Logger != nil {
+			d.cfg.Logger.Info("ed2k resumed transfer was paused in engine state; unpaused",
+				"file", name)
+		}
 	}
 
 	lastProgress, _ := reportEngineProgress(report, handle)

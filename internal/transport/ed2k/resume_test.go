@@ -112,3 +112,52 @@ func TestOpenToleratesResumeLoadFailure(t *testing.T) {
 		t.Fatalf("transfer did not proceed after resume failure (calls=%d link=%q)", eng.loadCalls, eng.addedLink)
 	}
 }
+
+// pausedFakeHandle models a real engine handle whose autosaved state carried
+// pause=true from a previous session. The adapter must clear it when ud has
+// dispatched the task as active, otherwise the connection pump stays stopped
+// and the task shows Running with zero sources forever.
+type pausedFakeHandle struct {
+	*fakeHandle
+	paused      bool
+	resumeCalls int
+}
+
+func (h *pausedFakeHandle) IsPaused() bool { return h.paused }
+func (h *pausedFakeHandle) Resume() {
+	h.paused = false
+	h.resumeCalls++
+}
+
+func TestOpenUnpausesStaleEngineState(t *testing.T) {
+	base, _ := completedHandle(t, []byte("0123456789abcdef"))
+	h := &pausedFakeHandle{fakeHandle: base, paused: true}
+	eng := &fakeEngine{handle: h}
+	dl := newGoed2kDownloaderWithFactory(
+		Goed2kConfig{OutputDir: t.TempDir(), StateDir: t.TempDir()},
+		func() (engine, error) { return eng, nil },
+	)
+	reader, _, err := dl.Open(context.Background(), resumeResource(strings.Repeat("AB", 16)))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	_ = reader.Close()
+	if h.resumeCalls != 1 || h.paused {
+		t.Fatalf("stale pause not cleared (calls=%d paused=%v)", h.resumeCalls, h.paused)
+	}
+}
+
+// A handle that does not expose pause state (offline fakes) must still work.
+func TestOpenWithoutPauseCapabilityStillWorks(t *testing.T) {
+	h, _ := completedHandle(t, []byte("0123456789abcdef"))
+	eng := &fakeEngine{handle: h}
+	dl := newGoed2kDownloaderWithFactory(
+		Goed2kConfig{OutputDir: t.TempDir(), StateDir: t.TempDir()},
+		func() (engine, error) { return eng, nil },
+	)
+	reader, _, err := dl.Open(context.Background(), resumeResource(strings.Repeat("CD", 16)))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	_ = reader.Close()
+}

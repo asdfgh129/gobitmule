@@ -94,6 +94,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 存档 `docs/26` v1.2、`docs/16` §6.1、`docs/README` v1.55。
 
 ### Fixed
+- **修复 eD2k 续传任务重启后永久卡在「运行中、0 来源、0 速度」（2026-11-30）**：
+  - 现象：真实下载 Ubuntu 26.04 ISO 时暂停/恢复后，任务在 API 显示 `Running`，
+    但来源全是 `connecting`、速度与进度冻结数小时；重启 daemon 也不恢复。
+  - 根因取证（临时诊断日志实证）：引擎侧 `WantMorePeers()` 恒为 false，
+    `diagnose want more peers` 打出 `paused=true, finished=false, candidates=35`——
+    core 调度认为任务活跃、引擎 transfer 却处于 paused，两层状态脱节。
+    引擎的 10s AutoSave 把暂停时的 `paused=true` 写进了
+    `%AppData%\ud\ed2k-resume\<hash>.json`，`LoadState` 逐字恢复该字段；
+    daemon 重启后 `AddLink` 命中已恢复的 transfer 并保持 paused，
+    连接泵 `ConnectNewPeers` 因 `WantMorePeers()==false` 从不拨号，
+    UI 却显示 Running（状态来自 core 层）。这正是「任务无法自动续传」的真实成因。
+  - 修法：`Goed2kDownloader.open()` 在 `AddLink` 后经可选接口 `pauseHandle`
+    检查 handle，若 `IsPaused()` 为真则 `Resume()` 并记 INFO 日志
+    `ed2k resumed transfer was paused in engine state; unpaused`。能进入 open
+    即表示调度器已把任务派发为活跃，paused 状态必然是上一会话的陈旧快照。
+    用可选接口而非拓宽 `transferHandle`，离线 fake 不受影响。
+  - 实测：修复后同一任务重启，日志出现上述 unpaused 行，
+    来源从「35×connecting/0 连接」变为 `downloading=4, handshaking=4, dead=25`，
+    真实握手连上 `aMule GIT v3.0`，进度从 1.216 GiB 持续增长。
+  - 回归：`TestOpenUnpausesStaleEngineState`、`TestOpenWithoutPauseCapabilityStillWorks`；
+    `go test ./internal/transport/ed2k/ ./internal/ed2k/` 通过。
 - **eD2k UDP 真机闭环：crypt ping 下发 key、加密往返与 0x92 回传（2026-11-28）**：
   上一轮未闭环的两项已在 Cyberchrist 18.1（`57.128.161.24:6666`）上跑通。
   - **修复第 6 处互通缺陷**：crypt ping 请求被错误套了 RC4 信封。eMule
