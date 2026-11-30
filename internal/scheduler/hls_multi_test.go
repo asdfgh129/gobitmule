@@ -124,7 +124,7 @@ func TestHLSSeparatedAudioRenditionRemuxToMP4(t *testing.T) {
 	transports.Register(httptransport.New(guard))
 	s, err := New(Options{Store: st, Resolvers: resolvers, Transports: transports,
 		PostProcessors: postproc.NewRegistry(), Guard: guard,
-		Credentials:    security.NewMemoryCredentialStore(), Config: mgr, Bus: bus})
+		Credentials: security.NewMemoryCredentialStore(), Config: mgr, Bus: bus})
 	if err != nil {
 		t.Fatal(err)
 	}

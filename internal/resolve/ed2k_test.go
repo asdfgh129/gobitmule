@@ -52,10 +52,10 @@ func TestParseED2KLinkRejects(t *testing.T) {
 		"ed2k://|server|1.2.3.4:4662|/",
 		"ed2k://|file|name|notanumber|" + testMD4 + "|/",
 		"ed2k://|file|name|0|" + testMD4 + "|/",
-		"ed2k://|file|name|100|deadbeef|/",                 // short hash
+		"ed2k://|file|name|100|deadbeef|/",                        // short hash
 		"ed2k://|file|name|100|" + strings.Repeat("z", 32) + "|/", // non-hex
-		"ed2k://|file|name|100|" + testMD4 + "|h=short|/",  // bad AICH
-		"ed2k://|file|name\r\nx|100|" + testMD4 + "|/",     // control chars
+		"ed2k://|file|name|100|" + testMD4 + "|h=short|/",         // bad AICH
+		"ed2k://|file|name\r\nx|100|" + testMD4 + "|/",            // control chars
 	}
 	for _, raw := range cases {
 		if _, _, _, _, err := ParseED2KLink(raw); err == nil {

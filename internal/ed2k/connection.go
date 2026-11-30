@@ -63,10 +63,10 @@ type Connection struct {
 	// readBuf is reused across DoRead calls: the drain loop reads up to 512 KiB
 	// per tick, and allocating that much per tick per connection was pure
 	// garbage. DoRead only runs on the session tick goroutine.
-	readBuf       []byte
-	header        protocol.PacketHeader
-	headerBuffer  []byte
-	bodyBuffer    []byte
+	readBuf      []byte
+	header       protocol.PacketHeader
+	headerBuffer []byte
+	bodyBuffer   []byte
 	// obfPeerHash, when defined, enables an outgoing eMule basic-obfuscation
 	// handshake on Connect. obfuscated/outgoingObfuscation record the live
 	// stream state for diagnostics and for CryptLayerWired reporting.

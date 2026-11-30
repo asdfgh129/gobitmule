@@ -116,14 +116,14 @@ func (r *ArticleResolver) Resolve(ctx core.ResolveContext, in core.Input) (*core
 		name = "wechat-article"
 	}
 	return &core.Resource{
-		ID:     "res-" + string(core.NewID()),
-		Kind:   core.KindSingle,
-		Engine: core.EngineGo,
-		Files:  []core.ResourceFile{{Index: 0, Path: sanitizeName(name), Selected: true}},
-		Mirrors: []core.Mirror{{URL: mediaURL}},
-		Headers: map[string]string{},
+		ID:         "res-" + string(core.NewID()),
+		Kind:       core.KindSingle,
+		Engine:     core.EngineGo,
+		Files:      []core.ResourceFile{{Index: 0, Path: sanitizeName(name), Selected: true}},
+		Mirrors:    []core.Mirror{{URL: mediaURL}},
+		Headers:    map[string]string{},
 		Credential: ctx.Credential,
-		Limits: core.TaskLimits{},
+		Limits:     core.TaskLimits{},
 	}, nil
 }
 

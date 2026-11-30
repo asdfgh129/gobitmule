@@ -62,8 +62,8 @@ func TestAnswerSources2Version1Layout(t *testing.T) {
 		Version: 1,
 		Hash:    mustHash(t, "E75AD307F1EC36B45DD100AB92A2F8C0"),
 		Sources: []SourceExchangeSource{{
-			UserID:  0x01020304,
-			TCPPort: 4662,
+			UserID:     0x01020304,
+			TCPPort:    4662,
 			ServerIP:   0x3F5E7D8C,
 			ServerPort: 4725,
 		}},

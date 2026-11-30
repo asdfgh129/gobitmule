@@ -326,11 +326,11 @@ func TestCryptPingInstallsKeyThenEncryptsRequests(t *testing.T) {
 	// lowidusers/obfuscation ports/udpkey. The key lives at body[36:40].
 	body := make([]byte, 40)
 	binary.LittleEndian.PutUint32(body[0:4], challenge)
-	binary.LittleEndian.PutUint32(body[4:8], 1234)      // users
-	binary.LittleEndian.PutUint32(body[8:12], 5678)     // files
-	binary.LittleEndian.PutUint32(body[24:28], 0x73b)   // udp flags
-	binary.LittleEndian.PutUint16(body[32:34], 4674)    // udp obfuscation port
-	binary.LittleEndian.PutUint16(body[34:36], 4670)    // tcp obfuscation port
+	binary.LittleEndian.PutUint32(body[4:8], 1234)    // users
+	binary.LittleEndian.PutUint32(body[8:12], 5678)   // files
+	binary.LittleEndian.PutUint32(body[24:28], 0x73b) // udp flags
+	binary.LittleEndian.PutUint16(body[32:34], 4674)  // udp obfuscation port
+	binary.LittleEndian.PutUint16(body[34:36], 4670)  // tcp obfuscation port
 	binary.LittleEndian.PutUint32(body[36:40], serverKey)
 	answer := append([]byte{protocol.EdonkeyHeader, serverproto.OpGlobServStatRes}, body...)
 	if _, err := fakeServer.WriteToUDP(emuleServerWrap(t, answer, challenge, true), clientAddr); err != nil {

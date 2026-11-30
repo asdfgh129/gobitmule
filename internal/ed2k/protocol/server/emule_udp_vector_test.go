@@ -17,10 +17,10 @@ import (
 // production code cannot make the cross-check pass.
 
 const (
-	emuleMagicUDPsyncServer  = uint32(0x13EF24D5)
-	emuleMagicServerClient   = byte(0xA5)
-	emuleMagicClientServer   = byte(0x6B)
-	emuleCryptHeaderNoPad    = 8
+	emuleMagicUDPsyncServer = uint32(0x13EF24D5)
+	emuleMagicServerClient  = byte(0xA5)
+	emuleMagicClientServer  = byte(0x6B)
+	emuleCryptHeaderNoPad   = 8
 )
 
 // emuleRC4Key mirrors:

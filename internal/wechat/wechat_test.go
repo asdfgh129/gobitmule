@@ -16,11 +16,11 @@ func TestIsPublicArticle(t *testing.T) {
 	}
 	no := []string{
 		"", "not a url",
-		"https://weixin.qq.com/",             // not mp.
-		"https://v.qq.com/x/cover.html",      // unrelated
-		"https://channels.weixin.qq.com/x",   // 视频号 surface, not public article
-		"weixin://dl/business/?ticket=abc",   // app deep link
-		"ftp://mp.weixin.qq.com/s/x",         // wrong scheme
+		"https://weixin.qq.com/",           // not mp.
+		"https://v.qq.com/x/cover.html",    // unrelated
+		"https://channels.weixin.qq.com/x", // 视频号 surface, not public article
+		"weixin://dl/business/?ticket=abc", // app deep link
+		"ftp://mp.weixin.qq.com/s/x",       // wrong scheme
 	}
 	for _, raw := range yes {
 		if !IsPublicArticle(raw) {

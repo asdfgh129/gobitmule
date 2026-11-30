@@ -13,11 +13,11 @@ func TestEmuleVersionString(t *testing.T) {
 		raw  uint32
 		want string
 	}{
-		{0x00011880, "v0.70a"},  // eMule 0.70a / 0.70b family, observed live
-		{0x03040C80, "v2.3a"},   // a mod announcing itself as 2.3
-		{0x0A060400, "v3.1"},    // [GrupoTS] mod
-		{0x00000000, "v0.0"},    // nothing announced
-		{0x00FE1100, ""},        // implausible major/minor: refuse to invent one
+		{0x00011880, "v0.70a"}, // eMule 0.70a / 0.70b family, observed live
+		{0x03040C80, "v2.3a"},  // a mod announcing itself as 2.3
+		{0x0A060400, "v3.1"},   // [GrupoTS] mod
+		{0x00000000, "v0.0"},   // nothing announced
+		{0x00FE1100, ""},       // implausible major/minor: refuse to invent one
 	}
 	for _, c := range cases {
 		if got := emuleVersionString(c.raw); got != c.want {

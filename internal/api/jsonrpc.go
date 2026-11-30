@@ -47,14 +47,14 @@ type rpcError struct {
 }
 
 const (
-	rpcErrParse     = -32700
-	rpcErrInvalid   = -32600
-	rpcErrMethod    = -32601
-	rpcErrParams    = -32602
-	rpcErrInternal  = -32603
-	rpcErrAppBase   = -32000 // aria2 reserves -32000..-32099 for app errors
-	rpcTokenPrefix  = "token:"
-	rpcGIDBytes     = 8 // 16 hex chars
+	rpcErrParse    = -32700
+	rpcErrInvalid  = -32600
+	rpcErrMethod   = -32601
+	rpcErrParams   = -32602
+	rpcErrInternal = -32603
+	rpcErrAppBase  = -32000 // aria2 reserves -32000..-32099 for app errors
+	rpcTokenPrefix = "token:"
+	rpcGIDBytes    = 8 // 16 hex chars
 )
 
 // gidMap is the bidirectional GID(16 hex) <-> TaskID(ULID) registry (docs/07 §5.1).
@@ -62,9 +62,9 @@ const (
 // is advisory: GID lookups that miss are resolved by a full List scan so a
 // task created before a restart remains addressable.
 type gidMap struct {
-	mu      sync.RWMutex
-	byGID   map[string]core.TaskID
-	byTask  map[core.TaskID]string
+	mu     sync.RWMutex
+	byGID  map[string]core.TaskID
+	byTask map[core.TaskID]string
 }
 
 func newGIDMap() *gidMap {
@@ -667,21 +667,21 @@ func (f *rpcFacade) getGlobalOption() (any, *rpcError) {
 		"max-concurrent-downloads":   strconv.Itoa(g.MaxConcurrentTasks),
 		"max-overall-download-limit": downLimit,
 		"max-overall-upload-limit":   upLimit,
-		"max-connection-per-server": strconv.Itoa(g.MaxConnectionsPerTask),
-		"min-split-size":            g.ChunkSize,
-		"split":                     strconv.Itoa(g.MaxConnectionsPerTask),
-		"continue":                  "true",
-		"file-allocation":           "none",
-		"input-file":                "",
-		"max-download-limit":        "0",
-		"max-upload-limit":          "0",
-		"auto-file-renaming":        "false",
-		"remove-after-finished":     "",
-		"bt-tracker":                "",
-		"bt-max-peers":              "0",
-		"rpc-listen-port":           "6800",
-		"rpc-allow-origin-all":      "false",
-		"rpc-save-upload-metadata":  "false",
+		"max-connection-per-server":  strconv.Itoa(g.MaxConnectionsPerTask),
+		"min-split-size":             g.ChunkSize,
+		"split":                      strconv.Itoa(g.MaxConnectionsPerTask),
+		"continue":                   "true",
+		"file-allocation":            "none",
+		"input-file":                 "",
+		"max-download-limit":         "0",
+		"max-upload-limit":           "0",
+		"auto-file-renaming":         "false",
+		"remove-after-finished":      "",
+		"bt-tracker":                 "",
+		"bt-max-peers":               "0",
+		"rpc-listen-port":            "6800",
+		"rpc-allow-origin-all":       "false",
+		"rpc-save-upload-metadata":   "false",
 	}, nil
 }
 
@@ -702,9 +702,9 @@ func (f *rpcFacade) getOption(ctx context.Context, params []json.RawMessage) (an
 		return nil, &rpcError{rpcErrAppBase, err.Error()}
 	}
 	return map[string]any{
-		"dir":                  d.Options.Dir,
-		"out":                  d.Options.Out,
-		"max-download-limit":   d.Options.MaxDownloadLimit,
+		"dir":                       d.Options.Dir,
+		"out":                       d.Options.Out,
+		"max-download-limit":        d.Options.MaxDownloadLimit,
 		"max-connection-per-server": strconv.Itoa(d.Options.MaxConnections),
 	}, nil
 }
@@ -802,21 +802,21 @@ func gidStatus(gid string, d *core.TaskDetail) map[string]any {
 	total := strconv.FormatInt(d.BytesTotal, 10)
 	completed := strconv.FormatInt(d.BytesDone, 10)
 	return map[string]any{
-		"gid":            gid,
-		"status":         aria2Status(d.State),
-		"totalLength":    total,
+		"gid":             gid,
+		"status":          aria2Status(d.State),
+		"totalLength":     total,
 		"completedLength": completed,
-		"uploadLength":   strconv.FormatInt(d.BytesUploaded, 10),
-		"bitfield":       d.Bitfield, // HTTP tasks: empty; BT: from chunks (hex)
-		"downloadSpeed":  strconv.FormatInt(d.Speed, 10),
-		"uploadSpeed":    "0",
-		"connections":    strconv.Itoa(d.Connections),
-		"numPieces":      strconv.Itoa(d.NumPieces),
-		"pieceLength":    strconv.FormatInt(d.PieceLength, 10),
-		"dir":            d.Options.Dir,
-		"files":          []any{},
-		"errorCode":      "",
-		"errorMessage":   d.ErrorMessage,
+		"uploadLength":    strconv.FormatInt(d.BytesUploaded, 10),
+		"bitfield":        d.Bitfield, // HTTP tasks: empty; BT: from chunks (hex)
+		"downloadSpeed":   strconv.FormatInt(d.Speed, 10),
+		"uploadSpeed":     "0",
+		"connections":     strconv.Itoa(d.Connections),
+		"numPieces":       strconv.Itoa(d.NumPieces),
+		"pieceLength":     strconv.FormatInt(d.PieceLength, 10),
+		"dir":             d.Options.Dir,
+		"files":           []any{},
+		"errorCode":       "",
+		"errorMessage":    d.ErrorMessage,
 	}
 }
 
@@ -837,4 +837,3 @@ func aria2Status(s core.TaskState) string {
 		return "active"
 	}
 }
-

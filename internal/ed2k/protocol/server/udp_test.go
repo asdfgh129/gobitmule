@@ -99,12 +99,12 @@ func TestParseUDPFoundSourcesRealServerAnswer(t *testing.T) {
 // from body[36:40] only when the body is at least 40 bytes long.
 func TestParseGlobServStatRes(t *testing.T) {
 	body := make([]byte, 40)
-	binary.LittleEndian.PutUint32(body[0:4], 0x12345678)  // challenge
-	binary.LittleEndian.PutUint32(body[4:8], 51241)       // users
-	binary.LittleEndian.PutUint32(body[8:12], 998877)     // files
-	binary.LittleEndian.PutUint32(body[24:28], 0x73b)     // UDP flags
-	binary.LittleEndian.PutUint16(body[32:34], 4674)      // UDP obfuscation port
-	binary.LittleEndian.PutUint16(body[34:36], 4670)      // TCP obfuscation port
+	binary.LittleEndian.PutUint32(body[0:4], 0x12345678)   // challenge
+	binary.LittleEndian.PutUint32(body[4:8], 51241)        // users
+	binary.LittleEndian.PutUint32(body[8:12], 998877)      // files
+	binary.LittleEndian.PutUint32(body[24:28], 0x73b)      // UDP flags
+	binary.LittleEndian.PutUint16(body[32:34], 4674)       // UDP obfuscation port
+	binary.LittleEndian.PutUint16(body[34:36], 4670)       // TCP obfuscation port
 	binary.LittleEndian.PutUint32(body[36:40], 0xA1B2C3D4) // UDP key
 
 	datagram := append([]byte{protocol.EdonkeyHeader, OpGlobServStatRes}, body...)

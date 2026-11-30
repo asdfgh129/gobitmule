@@ -38,7 +38,8 @@ type BandwidthWindow struct {
 	MaxUploadRate   string   `yaml:"maxUploadRate" json:"maxUploadRate"`
 }
 
-type SecurityConfig struct {	AllowedSchemes       []string `yaml:"allowedSchemes" json:"allowedSchemes"`
+type SecurityConfig struct {
+	AllowedSchemes       []string `yaml:"allowedSchemes" json:"allowedSchemes"`
 	AllowedPorts         []int    `yaml:"allowedPorts" json:"allowedPorts"`
 	MaxRedirects         int      `yaml:"maxRedirects" json:"maxRedirects"`
 	MaxMetalinkMirrors   int      `yaml:"maxMetalinkMirrors" json:"maxMetalinkMirrors"`
@@ -71,9 +72,9 @@ type ED2KConfig struct {
 	// EnableUPnP asks the forked engine to map the TCP (and, when KAD is on,
 	// UDP) listen port on the gateway. OFF by default so a plain opt-in never
 	// mutates the user's router; #15 wires this through to the engine.
-	EnableUPnP  bool `yaml:"enableUPnP" json:"enableUPnP"`
-	TCPPort     int  `yaml:"tcpPort" json:"tcpPort"`
-	UDPPort     int  `yaml:"udpPort" json:"udpPort"`
+	EnableUPnP bool `yaml:"enableUPnP" json:"enableUPnP"`
+	TCPPort    int  `yaml:"tcpPort" json:"tcpPort"`
+	UDPPort    int  `yaml:"udpPort" json:"udpPort"`
 	// IPFilter is an ipfilter.dat-style peer block list (#10); IPFilterLevel
 	// selects which range levels are blocked (eMule default 127).
 	IPFilter      string `yaml:"ipFilter" json:"ipFilter"`

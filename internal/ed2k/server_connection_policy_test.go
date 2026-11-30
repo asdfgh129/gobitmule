@@ -93,7 +93,7 @@ func TestServerConnectionPolicyRemoveDisables(t *testing.T) {
 	policy.SetConnectCandidate("srv", addr, 0)
 	policy.SetServerConnectionClosed("srv", addr, 0)
 	policy.RemoveConnectCandidates()
-	if policy.GetConnectCandidate(1 << 40) != nil {
+	if policy.GetConnectCandidate(1<<40) != nil {
 		t.Fatal("an explicitly disconnected server must not be retried")
 	}
 	if policy.MillisecondsUntilRetry(1<<40) != -1 {

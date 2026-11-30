@@ -7,10 +7,10 @@ import (
 )
 
 const (
-	PeerIncoming      byte = 0x1
-	PeerServer        byte = 0x2
-	PeerDHT           byte = 0x4
-	PeerResume        byte = 0x8
+	PeerIncoming       byte = 0x1
+	PeerServer         byte = 0x2
+	PeerDHT            byte = 0x4
+	PeerResume         byte = 0x8
 	PeerSourceExchange byte = 0x10
 )
 

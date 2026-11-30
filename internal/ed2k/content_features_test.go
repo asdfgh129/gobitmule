@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"github.com/asdfgh129/gobitmule/internal/ed2k/disk"
-	clientproto "github.com/asdfgh129/gobitmule/internal/ed2k/protocol/client"
 	"github.com/asdfgh129/gobitmule/internal/ed2k/protocol"
+	clientproto "github.com/asdfgh129/gobitmule/internal/ed2k/protocol/client"
 )
 
 func TestIPFilterParsesRangesLevelsAndCIDR(t *testing.T) {

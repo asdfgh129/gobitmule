@@ -15,10 +15,11 @@ import (
 // the P0-frozen Resource/DDL/API schema unchanged (ADR-0013).
 //
 // Supported link forms:
-//   ed2k://|file|<name>|<size>|<hash>|/
-//   ed2k://|file|<name>|<size>|<hash>|h=<aich>|/
-//   ed2k://|file|<name>|<size>|<hash>|/sources/<ip>:<port>/|/
-//   ed2k://|file|<name>|<size>|<hash>|p=<sha1hash>|/  (collection root)
+//
+//	ed2k://|file|<name>|<size>|<hash>|/
+//	ed2k://|file|<name>|<size>|<hash>|h=<aich>|/
+//	ed2k://|file|<name>|<size>|<hash>|/sources/<ip>:<port>/|/
+//	ed2k://|file|<name>|<size>|<hash>|p=<sha1hash>|/  (collection root)
 //
 // An MD4 file hash is 16 bytes = 32 hex chars; AICH/SHA-1 roots are 20 bytes
 // = 40 hex chars. All are validated for hex-ness and length before use.

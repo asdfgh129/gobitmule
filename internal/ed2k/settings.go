@@ -89,8 +89,8 @@ func NewSettings() Settings {
 		// dropped login (server restart, transient port-callback failure) left the
 		// session with no server for the rest of its life. eMule always retries;
 		// the backoff lives in ServerConnectionPolicy.
-		ReconnectToServer:       true,
-		ServerPingTimeout:       0,
+		ReconnectToServer: true,
+		ServerPingTimeout: 0,
 	}
 }
 

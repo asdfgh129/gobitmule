@@ -67,7 +67,7 @@ func (p PublicKey) BytesCount() int { return 1 + len(p.Key) }
 // Signature is the raw RSA signature. eMule never repeats the public key here:
 // the key arrived earlier in OP_PUBLICKEY and both sides cached it per user.
 type Signature struct {
-	Signature []byte
+	Signature  []byte
 	UsedIPKind byte // v2 only; 0 when the packet carries no trailing byte
 }
 

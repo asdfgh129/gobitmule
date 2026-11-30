@@ -32,10 +32,10 @@ type ServerConnection struct {
 	lastMessage         string
 	// OP_SERVERIDENT carries the UDP capability flags and the obfuscation key
 	// used by server datagrams; eMule keeps them on the CServer object.
-	udpFlags     uint32
-	udpKey       uint32
-	udpKeyIP     uint32
-	serverName   string
+	udpFlags   uint32
+	udpKey     uint32
+	udpKeyIP   uint32
+	serverName string
 	// reportedIP is the public IP OP_IDCHANGE told us we have (offset 12).
 	// CServer::GetServerKeyUDP() binds the UDP obfuscation key to this value,
 	// not to the (possibly LOW_ID) clientID.

@@ -165,9 +165,9 @@ func (c *Client) AddDHTBootstrapNodes(nodes ...string) error {
 }
 
 // #6: friend list and chat API.
-func (c *Client) AddFriend(friend Friend) bool               { return c.session.AddFriend(friend) }
-func (c *Client) RemoveFriend(hash protocol.Hash) bool       { return c.session.RemoveFriend(hash) }
-func (c *Client) Friends() []Friend                          { return c.session.Friends() }
+func (c *Client) AddFriend(friend Friend) bool         { return c.session.AddFriend(friend) }
+func (c *Client) RemoveFriend(hash protocol.Hash) bool { return c.session.RemoveFriend(hash) }
+func (c *Client) Friends() []Friend                    { return c.session.Friends() }
 func (c *Client) SetChatMessageHandler(fn func(protocol.Hash, string)) {
 	c.session.SetChatMessageHandler(fn)
 }
