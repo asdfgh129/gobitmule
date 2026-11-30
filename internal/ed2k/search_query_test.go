@@ -120,3 +120,42 @@ func TestMatchesSearchFiltersCombinations(t *testing.T) {
 		})
 	}
 }
+
+// Server-side searches tokenize on punctuation, so "26.04" on the wire can
+// come back as "ubuntu 26 04" or "ubuntu2604". The strict literal match alone
+// dropped all of them (got=9 added=0). Verify the normalized fallback keeps
+// AND semantics while accepting these spellings.
+func TestSearchQueryMatchesNormalizedPunctuation(t *testing.T) {
+	query := parseSearchQuery("ubuntu 26.04")
+	tests := []struct {
+		name     string
+		fileName string
+		want     bool
+	}{
+		{name: "exact literal still matches", fileName: "ubuntu-26.04-desktop-amd64.iso", want: true},
+		{name: "punctuation replaced by spaces", fileName: "ubuntu 26 04 Desktop amd64.iso", want: true},
+		{name: "punctuation removed", fileName: "ubuntu2604-amd64.iso", want: true},
+		{name: "one AND term missing", fileName: "ubuntu-24.04-desktop.iso", want: false},
+		{name: "unrelated version", fileName: "kubuntu 22 04.iso", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := query.Matches(SearchResult{FileName: tt.fileName}); got != tt.want {
+				t.Fatalf("Matches(%q) = %v, want %v", tt.fileName, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeSearchText(t *testing.T) {
+	cases := map[string]string{
+		"26.04":                "2604",
+		"Ubuntu 26 04":         "ubuntu2604",
+		"ubuntu-26.04_x64.iso": "ubuntu2604x64iso",
+	}
+	for in, want := range cases {
+		if got := normalizeSearchText(in); got != want {
+			t.Fatalf("normalizeSearchText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

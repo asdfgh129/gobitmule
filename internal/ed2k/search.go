@@ -467,6 +467,16 @@ func (q SearchQuery) Matches(result SearchResult) bool {
 	for i := range fields {
 		fields[i] = strings.ToLower(fields[i])
 	}
+	// eMule servers tokenize on punctuation before matching, so a query token
+	// like "26.04" can match a file named "ubuntu 26 04 desktop" or
+	// "ubuntu2604" on the wire. Literal containment alone dropped every such
+	// server result (got=9 added=0) while KAD happened to return the exact
+	// spelling. Normalize punctuation/whitespace away as a fallback: the strict
+	// literal test still runs first, so existing AND/OR semantics are intact.
+	normalizedFields := make([]string, len(fields))
+	for i, field := range fields {
+		normalizedFields[i] = normalizeSearchText(field)
+	}
 	for _, group := range q.Groups {
 		all := true
 		for _, term := range group {
@@ -479,6 +489,18 @@ func (q SearchQuery) Matches(result SearchResult) bool {
 				}
 			}
 			if !found {
+				// Fallback: compare ignoring punctuation and whitespace.
+				normalizedNeedle := normalizeSearchText(needle)
+				if normalizedNeedle != "" {
+					for _, field := range normalizedFields {
+						if strings.Contains(field, normalizedNeedle) {
+							found = true
+							break
+						}
+					}
+				}
+			}
+			if !found {
 				all = false
 				break
 			}
@@ -488,6 +510,19 @@ func (q SearchQuery) Matches(result SearchResult) bool {
 		}
 	}
 	return false
+}
+
+// normalizeSearchText keeps only Unicode letters and digits so "26.04",
+// "26 04" and "2604" compare equal. Used only as a fallback after the strict
+// literal match fails, so it cannot loosen an otherwise-satisfied AND group.
+func normalizeSearchText(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // pickKadKeyword is kept for callers that need a single representative term.

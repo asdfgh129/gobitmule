@@ -510,3 +510,39 @@ func TestHandleFailureKeepsConcurrentCanceledState(t *testing.T) {
 		t.Fatalf("failure must not be attached to a cancelled task: %q", task.ErrorMessage)
 	}
 }
+
+// When an engine error fails a task, stale live progress from the engine's
+// final samples must be dropped. Otherwise the API keeps showing bytesDone
+// growing on a Failed task while core's committed counter stands still.
+func TestHandleFailureClearsLiveProgress(t *testing.T) {
+	h := newHarness(t, 1024)
+	ctx := context.Background()
+	id := h.add(t, core.TaskOptions{MaxConnections: 1})
+
+	h.s.setLiveProgress(id, 4096)
+	h.s.setLiveUploaded(id, 512)
+	pre, err := h.st.GetTask(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.s.applyLiveProgress(pre)
+	if pre.BytesDone != 4096 || pre.BytesUploaded != 512 {
+		t.Fatalf("precondition: live overlay not applied: done=%d uploaded=%d",
+			pre.BytesDone, pre.BytesUploaded)
+	}
+
+	h.s.handleFailure(ctx, id, core.Err(core.E_TRANSIENT_NETWORK, "goed2k wait failed"))
+
+	task, err := h.st.GetTask(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.State != core.StateFailed {
+		t.Fatalf("state = %s, want Failed", task.State)
+	}
+	h.s.applyLiveProgress(task)
+	if task.BytesDone != 0 || task.BytesUploaded != 0 {
+		t.Fatalf("stale overlay survived failure: done=%d uploaded=%d",
+			task.BytesDone, task.BytesUploaded)
+	}
+}

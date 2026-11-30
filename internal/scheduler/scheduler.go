@@ -1207,6 +1207,12 @@ func (s *Scheduler) handleFailure(ctx context.Context, id core.TaskID, err error
 		To: core.StateFailed, ErrorKind: e.Kind.String(),
 		ErrorMessage: security.Redact(e.Message), Force: true,
 	})
+	// The engine may still be flushing its last progress samples when Wait()
+	// returns an error. Leaving the live overlay in place made a Failed task
+	// keep reporting growing bytesDone, which hid the real state from the UI.
+	// Drop it so the API shows the committed count only (ADR-0002: core is the
+	// single task-state authority). Regression: TestHandleFailureClearsLiveProgress.
+	s.clearLiveProgress(id)
 	s.emit(dbCtx, core.Event{Type: core.EventTaskFailed, TaskID: id,
 		Payload: map[string]any{"errorCode": e.Code, "message": security.Redact(e.Message)}})
 	s.log.Warn("task failed", "taskId", string(id), "code", e.Code, "error", security.Redact(e.Message))

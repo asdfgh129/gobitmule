@@ -94,6 +94,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 存档 `docs/26` v1.2、`docs/16` §6.1、`docs/README` v1.55。
 
 ### Fixed
+- **修复压缩块被拆帧后首个 10 KiB 就断连：这是「下载慢、源看起来全死」的真实根因（2026-11-30）**：
+  - 现象：真实下载 Ubuntu 26.04 ISO 时，每个源连上后几秒就 `disconnect code=11`
+    （IOException），速度长期停在 40–75 KiB/s；重启 daemon 后短暂好转又复现。
+  - 取证（daemon debug 日志，1 小时样本）：182 次 `code=11`、149 次 `code=10`、
+    46 次 `code=15`；每次断连前必有一组
+    `<- CompressedPart32 ... len=194470` → `compressed part ... wire_len=194470 received=10240`
+    → `block commit incomplete: received=10240 want=194470` → `disconnect code=11`。
+  - 根因：eMule 的 `CUpDownClient::CreatePackedPackets` 把一次压缩结果切成
+    ≤10 KiB 的多帧发送，每帧重复同一个 `CompressedLength`（压缩后总长）。
+    `ReceivePendingData` 里的「等剩余分片」分支写成了
+    `if !p.recvReqCompressed && pb.Received < pb.DataSize`，
+    压缩块因此跳过了等待：第一帧到齐就 `CompleteBlock`，
+    `pb.Received(10240) < pb.DataSize(194470)` 判为坏块并 `Close(IOException)`。
+    于是每个源只能贡献约 10 KiB 就被断开，随后重新排队（1–3 分钟），
+    上传信用也永远攒不起来——这三件事正是「慢 / 不全 / 不续传」的共同表象。
+  - 修法：等待条件去掉压缩分支（压缩与明文一视同仁）；
+    `CompressedPart32/64` 的 `pb.DataSize` 改为无条件写入压缩总长
+    （此前仅在 `len(pb.Buffer)==0` 时写，复用块会退回明文块大小而永不满足）。
+  - 回归：`TestCompressedPartWaitsForAllFrames` 按真实分片（10 KiB/帧 + 尾帧）
+    驱动接收端，断言首帧不断连、全部帧到齐后恰好落盘一次。
+
+- **修复长跑后源池枯竭、只有重启 daemon 才恢复（2026-11-30）**：
+  - 现象：连续运行数小时后 `live` 来源从 20 掉到 1，46 个源里 33 个显示 `dead`，
+    重启 daemon 立即恢复——看起来像「源池干了」。
+  - 根因有三处，全部只在长跑时暴露：
+    1. `markDeadSourceIfNeeded` 的 `DeadStrikes` 只增不减，冷却
+       = 120s × strikes 且无上限，累计到 20 次就是 40 分钟隔离；
+    2. `IsConnectCandidate` 硬编码 `FailCount > 10` 永久排除，
+       而 `FailCount` 同样只增不减，重启清零才「复活」；
+    3. `FindConnectCandidate` 把 `NextConnection` 判反了：
+       `pe.NextConnection < sessionTime` 时跳过，等于把「等待期已过」的源
+       永久踢出轮转（`idleSourceState` 里 `NextConnection > now` 才是「等待中」）。
+  - 修法：冷却到期后 strikes 归零重新升级，并封顶 `deadSourceMaxStrikes = 6`（12 分钟）；
+    冷却到期即归还 `FailCount`（在值拷贝之前重置，否则后续判断仍读旧值）；
+    `NextConnection` 只在指向未来时阻塞候选。
+  - 回归：`dead_source_decay_test.go` 四例（冷却衰减、封顶、过期放行、未来仍跳过）。
+
+- **修复服务器搜索结果全被丢弃（`got=9 added=0`，2026-11-30）**：
+  - 现象：关键词搜索时服务器返回 9 条，客户端过滤后 `added=0`，源只能靠 KAD。
+  - 根因：eMule 服务器按标点切词，查询 `26.04` 的文件名可能写作
+    `ubuntu 26 04 desktop` 或 `ubuntu2604`；`SearchQuery.Matches` 只做字面子串匹配，
+    于是全部落空。
+  - 修法：保留字面匹配优先，仅当字面失败时退化为「去掉标点与空白后比较」
+    （`normalizeSearchText`），AND/OR 语义不变。
+  - 回归：`TestSearchQueryMatchesNormalizedPunctuation`、`TestNormalizeSearchText`。
+
+- **修复 Failed 任务仍显示字节增长（2026-11-30）**：
+  - 根因：`handleFailure` 写入 `StateFailed` 后没有清理 `liveProgress` 覆盖层，
+    UI 仍按引擎采样值递增，掩盖了真实状态（ADR-0002：core 是唯一状态权威）。
+  - 修法：失败落库后 `clearLiveProgress(id)`。
+  - 回归：`TestHandleFailureClearsLiveProgress`。
+
 - **修复 eD2k 续传任务重启后永久卡在「运行中、0 来源、0 速度」（2026-11-30）**：
   - 现象：真实下载 Ubuntu 26.04 ISO 时暂停/恢复后，任务在 API 显示 `Running`，
     但来源全是 `connecting`、速度与进度冻结数小时；重启 daemon 也不恢复。
