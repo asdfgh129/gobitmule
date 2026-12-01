@@ -447,7 +447,7 @@ func Load(path string) (Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}
-	cfg.DownloadDir = ExpandHome(cfg.DownloadDir)
+	cfg.expandPaths()
 	return cfg, nil
 }
 
@@ -667,6 +667,29 @@ func ExpandHome(p string) string {
 		}
 	}
 	return p
+}
+
+// expandPaths applies ExpandHome to every configured filesystem path.
+//
+// Only DownloadDir used to be expanded, so `ed2k.outputDir: "~/Downloads/ud"`
+// reached the eD2k engine verbatim: filepath.Join kept the literal "~" and the
+// engine wrote into a directory named "~" under the daemon's working directory
+// (reproduced on macOS 2026-12-01, docs/28). The task's own .part stayed an
+// empty sparse file while the bytes landed somewhere else entirely. Expanding
+// at load time keeps every consumer — scheduler, transports, plugins, sidecars
+// — on the same absolute path.
+func (c *Config) expandPaths() {
+	c.DownloadDir = ExpandHome(c.DownloadDir)
+	c.ED2K.OutputDir = ExpandHome(c.ED2K.OutputDir)
+	c.ED2K.NodesDat = ExpandHome(c.ED2K.NodesDat)
+	c.ED2K.ServerMet = ExpandHome(c.ED2K.ServerMet)
+	c.ED2K.IPFilter = ExpandHome(c.ED2K.IPFilter)
+	c.ED2K.SpamFilter = ExpandHome(c.ED2K.SpamFilter)
+	c.Plugins.Dir = ExpandHome(c.Plugins.Dir)
+	// Binary names are usually bare PATH lookups ("ffmpeg", "yt-dlp"); only an
+	// explicit ~ prefix is a path we own and must rewrite.
+	c.PostProcess.FFmpegBinary = ExpandHome(c.PostProcess.FFmpegBinary)
+	c.Sources.YTDLP.Binary = ExpandHome(c.Sources.YTDLP.Binary)
 }
 
 // Aria2GlobalLimits maps the global down/up rate caps into aria2's wire

@@ -530,8 +530,18 @@ func (s *Session) onUDPSearchResults(entries []serverproto.SharedFileEntry) {
 	}
 	params := task.params
 	count := 0
+	hashOnly := 0
 	for _, entry := range entries {
 		result := makeSearchResultFromServer(entry)
+		// Hash-index-only servers answer OP_GLOBSEARCHRES with hash/size/sources
+		// and no FT_FILENAME tag. A keyword query can never match such an entry,
+		// so counting it as "filtered" hid the real reason a server contributed
+		// nothing (docs/27 §3 "got=9 added=0" on eMule Sunrise). Report it
+		// separately instead of silently dropping it.
+		if result.FileName == "" {
+			hashOnly++
+			continue
+		}
 		if !matchesSearchFilters(result, params) {
 			continue
 		}
@@ -541,7 +551,8 @@ func (s *Session) onUDPSearchResults(entries []serverproto.SharedFileEntry) {
 		task.mergeResult(result)
 		count++
 	}
-	debugPeerf("server udp search results got=%d added=%d", len(entries), count)
+	debugPeerf("server udp search results got=%d added=%d hash_only=%d filtered=%d",
+		len(entries), count, hashOnly, len(entries)-count-hashOnly)
 }
 
 // serverUDPAddr resolves the connected server's UDP endpoint. eMule uses

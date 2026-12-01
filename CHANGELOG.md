@@ -14,6 +14,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > 标「2026-11-09 评审闭环」的条目已随 `v0.1.0` 附注标签发布；自该标签起的 P1 变更记入本段
 > （首条为 2026-11-10 的覆盖率债清零）。标签 message 附本文件摘要。
 
+### Fixed
+- **macOS LowID 实测暴露的三处缺陷（2026-12-01）**：详见
+  [`docs/28`](docs/28-eD2k-macOS-LowID实测与缺陷修复报告.md)。
+  - **`~` 只在 `downloadDir` 上展开**：`ed2k.outputDir` 等 8 个路径字段原样使用，`~` 被当作
+    普通目录名，下载数据落到 `<仓库根>/~/Downloads/ud/ed2k/`，而任务的 `.part` 仍是空稀疏文件。
+    `internal/config/config.go` 新增 `expandPaths()`，`Load()` 统一展开 `downloadDir` /
+    `ed2k.outputDir` / `nodesDat` / `serverMet` / `ipFilter` / `spamFilter` / `plugins.dir` /
+    `postProcess.ffmpegBinary` / `sources.ytdlp.binary`；**仅对 `~/` 前缀生效**，裸二进制名
+    （`ffmpeg`、`yt-dlp`）不受影响。`internal/ed2k/client_state.go` 的 `LoadState` 同步迁移
+    已持久化的 `target_path`（引擎层不依赖 config，故用本地 `expandUserPath`）。
+  - **Paused 时 `bytesDone` 归零**：`run()` 的 defer 在 `cancel()` 后立刻清掉
+    `liveProgress` 覆盖层，而引擎自有传输的已提交分片为 0，暂停态又不会重新上报，于是显示 0。
+    `internal/scheduler/scheduler.go` 新增 `pausedProgress` / `pausedUploaded` 冻结表：
+    `Pause()` → `freezeLiveProgress`，`run()` 在 `clearLiveProgress` 之后 `thawLiveProgress`，
+    `applyLiveProgress` 仅在 `StatePaused` 时回落到冻结值，`Delete()` 清理。冻结值只服务暂停
+    期间的展示，不参与账本，不改变 ADR-0002 的两本账。
+  - **默认 DB 路径启动失败 `enable WAL: disk I/O error (2570)`**：`2570` =
+    `SQLITE_IOERR_DELETE`——切 WAL 必须 unlink 回滚日志，受限目录（本轮为
+    `~/Library/Application Support/ud/`）拒绝该操作，导致守护进程完全起不来。WAL 是优化项
+    而非正确性前提（单写者由 `writeMu` 保证），因此 `internal/store/store.go` 改为
+    **WAL → PERSIST → TRUNCATE → DELETE** 阶梯降级（PERSIST 排最前：唯一既不 unlink 也不
+    ftruncate 的回滚模式），并新增 `verifyCommit()` 在选模后跑一个真实事务，把原先运行中才
+    炸的 `task failed: disk I/O error (2570)` 提前为启动期错误；失败信息给出可执行建议
+    （换 `--db` 或删残留 `-journal`）。`JournalMode()` / `JournalWarn()` 暴露实际模式，
+    `internal/app/daemon.go` 启动时打 WARN，降级不再静默。
+
+### Added
+- **服务器 UDP 搜索归因可见化（2026-12-01）**：`internal/ed2k/session.go` 的
+  `onUDPSearchResults` 把原先混在 `added=0` 里的两类丢弃拆开——`hash_only`（仅哈希索引的
+  服务器回 `hash/size/sources` 但不带 `FT_FILENAME`）与 `filtered`（被关键词/体积/来源数
+  过滤器正常丢弃），日志变为
+  `got=%d added=%d hash_only=%d filtered=%d`。复核结论：`got=9/9/9/3, added=0` **不是匹配器
+  缺陷**——`176.123.5.89:4725` 对 `0x90` 零回包，`82.192.72.186:4661` 回的是查询词出现在
+  无关语境的真不匹配条目；`docs/26` 的「真机不回包」结论在本轮独立复现。
+- **回归单测 13 例**：`internal/ed2k/udp_search_hash_only_test.go`（1）、
+  `internal/config/expand_paths_test.go`（2）、`internal/ed2k/client_state_tilde_test.go`（2）、
+  `internal/scheduler/paused_progress_test.go`（2）、`internal/store/journal_mode_test.go`（6，
+  含 `verifyCommit` 对只读库的拒绝与「探测不留痕」）。
+- **`docs/28` 实测报告**：无端口 NAT（必然 LowID）的 macOS 实测——KAD 搜索 14 条稳定返回、
+  下载 46–130 KiB/s（来源池 2–5/23）、两次 `SIGTERM` 后续传 0 → 19,456,000 → 48,640,000 且
+  继续增长、494,938 字节样本 MD4 与链接一致；附未修复项清单（`servers/connect` 忽略地址、
+  `udpFlags` 未驱动 opcode 选择、`connected` 字段语义不一致）与复跑命令。
+
 
 ### Added
 - **覆盖率债清零：全部 gated 包达标（2026-11-30）**：为 6 个此前低于阈值的包补齐离线单测，

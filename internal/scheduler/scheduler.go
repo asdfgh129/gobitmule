@@ -134,13 +134,21 @@ type Scheduler struct {
 	speeds       map[core.TaskID]*speedCounter
 	liveProgress map[core.TaskID]int64
 	liveUploaded map[core.TaskID]int64
-	mu           sync.Mutex
-	slots        *slots
-	ctx          context.Context
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
-	started      time.Time
-	maxAttempts  int
+	// pausedProgress / pausedUploaded freeze the last engine sample for tasks
+	// the user paused. run() clears the live overlay when its context is
+	// cancelled, so without a frozen copy a paused eD2k task fell back to the
+	// committed-chunk count in SQLite (0 for engine-owned transfers) and the
+	// console showed "0 B / 6.1 GiB" for a task that had already pulled 26 MiB.
+	// Reproduced on macOS 2026-12-01, docs/28.
+	pausedProgress map[core.TaskID]int64
+	pausedUploaded map[core.TaskID]int64
+	mu             sync.Mutex
+	slots          *slots
+	ctx            context.Context
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
+	started        time.Time
+	maxAttempts    int
 }
 
 func New(opts Options) (*Scheduler, error) {
@@ -156,9 +164,11 @@ func New(opts Options) (*Scheduler, error) {
 		cfg: opts.Config, bus: opts.Bus, log: opts.Logger, limiter: lim,
 		queue: make(chan core.TaskID, 4096), active: make(map[core.TaskID]context.CancelFunc),
 		inputs: make(map[core.TaskID]string), speeds: make(map[core.TaskID]*speedCounter),
-		liveProgress: make(map[core.TaskID]int64),
-		liveUploaded: make(map[core.TaskID]int64),
-		slots:        newSlots(cfg.Global.MaxConcurrentTasks), ctx: ctx, cancel: cancel,
+		liveProgress:   make(map[core.TaskID]int64),
+		liveUploaded:   make(map[core.TaskID]int64),
+		pausedProgress: make(map[core.TaskID]int64),
+		pausedUploaded: make(map[core.TaskID]int64),
+		slots:          newSlots(cfg.Global.MaxConcurrentTasks), ctx: ctx, cancel: cancel,
 		started: time.Now(), maxAttempts: 3,
 	}
 	if s.bus == nil {
@@ -298,6 +308,9 @@ func (s *Scheduler) Pause(ctx context.Context, id core.TaskID) error {
 	if core.IsTerminal(t.State) {
 		return core.Err(core.E_ILLEGAL_TRANSITION, "task %s is terminal", id)
 	}
+	// Freeze before cancelling: the run goroutine clears the live overlay on
+	// its way out, and the paused row must keep showing what the engine had.
+	s.freezeLiveProgress(id)
 	if cancel := s.cancelFor(id); cancel != nil {
 		cancel()
 	}
@@ -470,6 +483,45 @@ func (s *Scheduler) clearLiveProgress(id core.TaskID) {
 	s.mu.Unlock()
 }
 
+// freezeLiveProgress copies the current engine sample aside for a task that is
+// about to be paused. The live overlay itself is dropped when run() returns, so
+// the frozen copy is what keeps the paused row showing the bytes it really has.
+func (s *Scheduler) freezeLiveProgress(id core.TaskID) {
+	s.mu.Lock()
+	if v, ok := s.liveProgress[id]; ok {
+		s.pausedProgress[id] = v
+	}
+	if v, ok := s.liveUploaded[id]; ok {
+		s.pausedUploaded[id] = v
+	}
+	s.mu.Unlock()
+}
+
+// clearPausedProgress drops the frozen sample once the task is no longer
+// paused (resumed, finished, deleted).
+func (s *Scheduler) clearPausedProgress(id core.TaskID) {
+	s.mu.Lock()
+	delete(s.pausedProgress, id)
+	delete(s.pausedUploaded, id)
+	s.mu.Unlock()
+}
+
+// thawLiveProgress re-seeds the live overlay from the frozen sample when a
+// paused task starts again, so the reported bytes never dip back to the
+// committed-chunk count while the engine reconnects.
+func (s *Scheduler) thawLiveProgress(id core.TaskID) {
+	s.mu.Lock()
+	if v, ok := s.pausedProgress[id]; ok {
+		s.liveProgress[id] = v
+	}
+	if v, ok := s.pausedUploaded[id]; ok {
+		s.liveUploaded[id] = v
+	}
+	delete(s.pausedProgress, id)
+	delete(s.pausedUploaded, id)
+	s.mu.Unlock()
+}
+
 // applyLiveProgress overlays the engine's byte counter on a task read from
 // SQLite. bytes_done remains the count of committed chunks; live progress can
 // only move the reported value forward and never beyond bytes_total.
@@ -480,6 +532,14 @@ func (s *Scheduler) applyLiveProgress(t *core.Task) {
 	s.mu.Lock()
 	live, ok := s.liveProgress[t.ID]
 	uploaded, okUploaded := s.liveUploaded[t.ID]
+	// A paused task keeps reporting the last engine sample: run() has already
+	// dropped the live overlay, and bytes_done only counts committed chunks.
+	if !ok && t.State == core.StatePaused {
+		live, ok = s.pausedProgress[t.ID]
+	}
+	if !okUploaded && t.State == core.StatePaused {
+		uploaded, okUploaded = s.pausedUploaded[t.ID]
+	}
 	s.mu.Unlock()
 	if okUploaded && uploaded > t.BytesUploaded {
 		t.BytesUploaded = uploaded
@@ -507,6 +567,7 @@ func (s *Scheduler) Delete(ctx context.Context, id core.TaskID, withFiles bool) 
 	s.mu.Lock()
 	delete(s.inputs, id)
 	s.mu.Unlock()
+	s.clearPausedProgress(id)
 	return nil
 }
 
@@ -917,6 +978,10 @@ func (s *Scheduler) run(ctx context.Context, id core.TaskID) error {
 	}
 	res := t.Resource
 	s.clearLiveProgress(id)
+	// Resume after a pause: carry the frozen sample into the live overlay so the
+	// reported bytes do not collapse to the committed count while the engine
+	// reconnects.
+	s.thawLiveProgress(id)
 	defer s.clearLiveProgress(id)
 
 	if res == nil {

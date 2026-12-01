@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -23,13 +24,24 @@ var migrations embed.FS
 // Store wraps one SQLite database. All writes are serialized by writeMu so the
 // "single writer" rule of docs/06 §7 holds even with a connection pool.
 type Store struct {
-	db      *sql.DB
-	path    string
-	writeMu sync.Mutex
-	bus     *core.EventBus
-	now     func() int64
-	meta    *metaBatcher
+	db          *sql.DB
+	path        string
+	writeMu     sync.Mutex
+	bus         *core.EventBus
+	now         func() int64
+	meta        *metaBatcher
+	journalMode string
+	journalWarn error
 }
+
+// JournalMode reports the journal mode the database actually uses: "wal" when
+// the switch succeeded, otherwise the rollback mode we degraded to.
+func (s *Store) JournalMode() string { return s.journalMode }
+
+// JournalWarn reports why WAL could not be enabled, or nil when it was. Callers
+// should surface it as a warning: the store works either way, but WAL is the
+// faster and more concurrent of the two.
+func (s *Store) JournalWarn() error { return s.journalWarn }
 
 func Open(path string, bus *core.EventBus) (*Store, error) {
 	if path == "" {
@@ -52,19 +64,105 @@ func Open(path string, bus *core.EventBus) (*Store, error) {
 	// Set WAL exactly once, on the only connection in the pool, before any
 	// concurrent access can start.
 	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(context.Background(), `PRAGMA journal_mode(WAL)`); err != nil {
+	journalMode, journalWarn, err := applyJournalMode(context.Background(), sqlPragmaRunner{db: db})
+	if err != nil {
 		db.Close()
-		return nil, fmt.Errorf("enable WAL: %w", err)
+		return nil, fmt.Errorf("sqlite cannot use any journal mode in %s: %w; "+
+			"the filesystem is refusing journal-file operations — point --db at a "+
+			"writable volume, or remove a stale -journal file next to the database",
+			filepath.Dir(path), err)
+	}
+	// A journal mode that switched is not proof that a commit works: a host can
+	// accept the switch and then refuse the journal write, which surfaced
+	// mid-run as "task failed: disk I/O error (2570)". Prove one real commit
+	// here, while the cause can still be reported as a startup error.
+	if err := verifyCommit(context.Background(), db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("sqlite cannot commit in %s (journal mode %s): %w; "+
+			"the filesystem is refusing journal-file operations, so point --db at a "+
+			"writable volume or remove a stale -journal file next to the database",
+			filepath.Dir(path), journalMode, err)
 	}
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(4)
-	s := &Store{db: db, path: path, bus: bus, now: func() int64 { return time.Now().UnixMilli() }}
+	s := &Store{db: db, path: path, bus: bus, now: func() int64 { return time.Now().UnixMilli() },
+		journalMode: journalMode, journalWarn: journalWarn}
 	s.meta = newMetaBatcher(s)
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// pragmaRunner runs a PRAGMA that returns a single text value. It exists so the
+// journal-mode ladder can be tested against a filesystem that refuses WAL
+// without having to provoke a real unlink failure.
+type pragmaRunner interface {
+	pragmaValue(ctx context.Context, stmt string) (string, error)
+}
+
+type sqlPragmaRunner struct{ db *sql.DB }
+
+func (r sqlPragmaRunner) pragmaValue(ctx context.Context, stmt string) (string, error) {
+	var v string
+	err := r.db.QueryRowContext(ctx, stmt).Scan(&v)
+	return v, err
+}
+
+// applyJournalMode switches the database to WAL and reports the mode actually
+// in use. WAL is a throughput optimisation, not a correctness requirement: the
+// single-writer rule of docs/06 §7 is enforced by writeMu, not by the journal.
+// Switching to WAL needs to unlink the rollback journal, and some filesystems
+// and sandboxes refuse that, surfacing as SQLITE_IOERR_DELETE (2570). Failing
+// the whole open on such a host made the daemon unable to start at all, so a
+// refused switch now degrades to a rollback mode and returns a warning instead.
+//
+// The fallback ladder tries PERSIST before TRUNCATE and DELETE because the
+// hosts that refuse WAL are usually refusing the journal unlink that both of
+// those also perform at commit time — TRUNCATE additionally needs ftruncate.
+// PERSIST only zeroes the journal header, so it commits on a host where the
+// others leave a non-empty journal behind, which readers then mistake for a hot
+// journal and try (and fail) to delete.
+func applyJournalMode(ctx context.Context, r pragmaRunner) (mode string, warn error, err error) {
+	wal, qerr := r.pragmaValue(ctx, `PRAGMA journal_mode(WAL)`)
+	switch {
+	case qerr != nil:
+		warn = qerr
+	case strings.EqualFold(wal, "wal"):
+		return "wal", nil, nil
+	default:
+		warn = fmt.Errorf("journal_mode stayed %q", wal)
+	}
+	for _, fallback := range []string{"PERSIST", "TRUNCATE", "DELETE"} {
+		got, ferr := r.pragmaValue(ctx, `PRAGMA journal_mode(`+fallback+`)`)
+		if ferr != nil {
+			continue
+		}
+		return strings.ToLower(got), warn, nil
+	}
+	return "", warn, fmt.Errorf("no usable journal mode: %w", warn)
+}
+
+// verifyCommit runs one throwaway transaction and requires it to commit. The
+// table is created and dropped inside the transaction, so nothing survives a
+// success.
+func verifyCommit(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS journal_probe(x INTEGER)`,
+		`INSERT INTO journal_probe(x) VALUES(1)`,
+		`DROP TABLE journal_probe`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) migrate() error {

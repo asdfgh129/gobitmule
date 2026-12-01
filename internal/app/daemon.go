@@ -222,6 +222,14 @@ func Run(ctx context.Context, opts Options) error {
 		return err
 	}
 	defer st.Close()
+	// WAL is a throughput optimisation, so a filesystem that refuses the switch
+	// (denied unlink of the rollback journal: SQLITE_IOERR_DELETE 2570) degrades
+	// to a rollback journal instead of stopping the daemon. Say so once, at
+	// startup, so the slower journal mode is never a silent surprise.
+	if warn := st.JournalWarn(); warn != nil {
+		log.Warn("sqlite WAL unavailable; using the rollback journal",
+			"journal_mode", st.JournalMode(), "db", dbPath, "error", warn)
+	}
 
 	// docs/06 §7: keep the audit log bounded. The janitor stops before
 	// st.Close() because this defer is registered later (LIFO).

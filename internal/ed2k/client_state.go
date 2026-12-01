@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/asdfgh129/gobitmule/internal/ed2k/data"
 	"github.com/asdfgh129/gobitmule/internal/ed2k/disk"
@@ -274,17 +275,21 @@ func (c *Client) applyState(state *ClientState) error {
 		if record.TargetPath == "" {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(record.TargetPath), 0o755); err != nil {
+		// Resume files written before the config layer expanded "~" carry a
+		// literal "~/..." target. Recreating it would resurrect the bogus
+		// directory under the daemon's CWD, so migrate it on load.
+		targetPath := expandUserPath(record.TargetPath)
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return err
 		}
 		atp := AddTransferParams{
 			Hash:       record.Hash,
 			CreateTime: record.CreateTime,
 			Size:       record.Size,
-			FilePath:   record.TargetPath,
+			FilePath:   targetPath,
 			Paused:     record.Paused,
 			ResumeData: cloneResumeData(record.ResumeData),
-			Handler:    disk.NewDesktopFileHandler(record.TargetPath),
+			Handler:    disk.NewDesktopFileHandler(targetPath),
 		}
 		handle, err := c.session.AddTransferParams(atp)
 		if err != nil {
@@ -295,6 +300,18 @@ func (c *Client) applyState(state *ClientState) error {
 		}
 	}
 	return nil
+}
+
+// expandUserPath expands a leading "~" in a persisted path. The engine has no
+// config dependency on purpose (it is a standalone fork), so it carries the
+// tiny bit of expansion it needs to migrate state written by older builds.
+func expandUserPath(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, strings.TrimPrefix(strings.TrimPrefix(p, "~"), "/"))
+		}
+	}
+	return p
 }
 
 func cloneResumeData(src *protocol.TransferResumeData) *protocol.TransferResumeData {
