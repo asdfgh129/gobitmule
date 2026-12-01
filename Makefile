@@ -8,7 +8,9 @@ NPM_REGISTRY ?= https://registry.npmjs.org
 GOPROXY ?= https://proxy.golang.org,direct
 export CGO_ENABLED := 0
 export GOPROXY
-# go.mod pins Go 1.27.4 (security fixes GO-2026-6809, GO-2026-6859). GOTOOLCHAIN=auto must be
+# go.mod pins Go 1.27.4: language floor is 1.27 (composite literals set promoted
+# fields of embedded structs, which 1.26 rejects), patch floor is 1.27.4
+# (security fixes GO-2026-6809, GO-2026-6859). GOTOOLCHAIN=auto must be
 # able to verify/download the toolchain module; a global `GOSUMDB=off` breaks
 # that with "checksum database disabled". CI uses the same default sumdb.
 export GOSUMDB ?= sum.golang.org

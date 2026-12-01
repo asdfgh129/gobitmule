@@ -94,6 +94,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 存档 `docs/26` v1.2、`docs/16` §6.1、`docs/README` v1.55。
 
 ### Fixed
+- **核实并写明 Go 工具链下限：1.26 编译不过，真实下限是语言 1.27 / 补丁 1.27.4（2026-12-01）**：
+  - 起因：一轮排查把「本机 go 1.27.3 与 `go.mod` 1.27.4 不一致触发 toolchain 下载」当成了
+    编译挂死的主因，需确认工具链要求本身是否过严。
+  - 实测（真实 Go 1.26.4 + `GOTOOLCHAIN=local`，`go.mod` 临时写 `go 1.26.0`）：`go build ./...`
+    失败，报 `use of promoted field AddTorrentOpts.InfoHash in struct literal ...
+    requires go1.27 or later`；同一份源码用 1.27.4 编译通过。`go vet` 另暴露
+    `peer_pipeline_test.go:297` 的 `PeerConnection{session: ...}` 属同一类写法。
+  - 结论：`go 1.27.4` **不需要下调**——`torrent.TorrentSpec` 5 处（4 个文件）、`PeerConnection`
+    字面量 18 处都依赖 1.27 的「复合字面量可用嵌入结构的提升字段」，降到 1.26 要改十余处
+    生产与测试代码，
+    无收益。依赖图声明的下限只是 1.26.0（18 个模块），真正的门是语言特性，不是依赖。
+  - 修正：`go.mod` 加注语言下限与补丁下限的由来，`README` 快速开始、`Makefile` 注释、
+    `13` §1 版本表同步写清「1.27 是语言下限、1.27.4 是安全下限」，避免再被误读成
+    「1.27.0–1.27.3 只是差个 CVE」。
 - **修复压缩块被拆帧后首个 10 KiB 就断连：这是「下载慢、源看起来全死」的真实根因（2026-11-30）**：
   - 现象：真实下载 Ubuntu 26.04 ISO 时，每个源连上后几秒就 `disconnect code=11`
     （IOException），速度长期停在 40–75 KiB/s；重启 daemon 后短暂好转又复现。

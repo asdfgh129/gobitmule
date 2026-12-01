@@ -1,5 +1,10 @@
 module github.com/asdfgh129/gobitmule
 
+// 语言下限 1.27：代码在复合字面量里给嵌入结构的提升字段赋值
+// （如 torrent.TorrentSpec{InfoHash: ...}、PeerConnection{session: ...}），
+// 该写法在 1.26 及更早版本直接编译失败（use of promoted field ... requires go1.27 or later）。
+// 补丁下限 1.27.4：GO-2026-6809（crypto/x509）/ GO-2026-6859（net/http）的官方修复版本。
+// 实测记录见 docs/13 §1 与 docs/27 §9。
 go 1.27.4
 
 require (
