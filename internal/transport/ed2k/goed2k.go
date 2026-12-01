@@ -114,7 +114,7 @@ type engine interface {
 	Start() error
 	LoadDHTNodesDat(path ...string) error
 	ConnectServerMet(path string) error
-	AddLink(linkValue, outputDir string) (transferHandle, string, error)
+	AddLink(linkValue, outputDir string, initialPeers []string) (transferHandle, string, error)
 	Wait() error
 	Stop() error
 }
@@ -130,8 +130,8 @@ func (e *realEngine) Stop() error {
 	defer goed2k.UnregisterActiveClient(e.c)
 	return e.c.Stop()
 }
-func (e *realEngine) AddLink(link, out string) (transferHandle, string, error) {
-	h, path, err := e.c.AddLink(link, out)
+func (e *realEngine) AddLink(link, out string, initialPeers []string) (transferHandle, string, error) {
+	h, path, err := e.c.AddLinkWithSources(link, out, initialPeers)
 	return h, path, err // goed2k.TransferHandle satisfies transferHandle
 }
 func (e *realEngine) SetStatePath(path string)    { e.c.SetStatePath(path) }
@@ -211,6 +211,72 @@ func restoreUserIdentity(c *goed2k.Client, cfg Goed2kConfig) {
 		}
 		return
 	}
+}
+
+// dropStaleTransferResume drops ONE hash's resume record when the bitmap no
+// longer describes the file at the current output path. Everything else in
+// the state file (user hash, secure-ident key, credits, other transfers) is
+// preserved — only the unusable bitmap is removed, so the engine starts this
+// transfer from zero instead of claiming it is complete over an empty file.
+func dropStaleTransferResume(statePath, hashHex, wantPath string, size int64, logger *slog.Logger) {
+	store := goed2k.NewFileClientStateStore(statePath)
+	state, err := store.Load()
+	if err != nil {
+		return
+	}
+	hash, err := protocol.HashFromString(hashHex)
+	if err != nil {
+		return
+	}
+	info, statErr := os.Stat(wantPath)
+	missing := statErr != nil
+	var onDisk int64
+	if !missing {
+		onDisk = info.Size()
+	}
+	kept := make([]goed2k.ClientTransferState, 0, len(state.Transfers))
+	dropped := false
+	for _, tr := range state.Transfers {
+		if tr.Hash.Equal(hash) {
+			pathMatches := strings.EqualFold(filepath.Clean(tr.TargetPath), filepath.Clean(wantPath))
+			claimsComplete := resumePiecesAllSet(tr.ResumeData)
+			if !pathMatches || missing || (claimsComplete && size > 0 && onDisk != size) {
+				dropped = true
+				continue
+			}
+		}
+		kept = append(kept, tr)
+	}
+	if !dropped {
+		return
+	}
+	state.Transfers = kept
+	if err := store.Save(state); err != nil {
+		if logger != nil {
+			logger.Warn("ed2k stale resume cleanup failed", "path", statePath, "error", err)
+		}
+		return
+	}
+	if logger != nil {
+		logger.Warn("ed2k stale resume dropped; transfer restarts from zero",
+			"hash", hashHex, "oldTarget", wantPath, "fileMissing", missing)
+	}
+}
+
+func resumePiecesAllSet(rd *protocol.TransferResumeData) bool {
+	if rd == nil {
+		return false
+	}
+	bits := rd.Pieces.Bits()
+	if len(bits) == 0 {
+		return false
+	}
+	for _, have := range bits {
+		if !have {
+			return false
+		}
+	}
+	return true
 }
 
 // defaultEngineFactory constructs a freshly configured goed2k Client.
@@ -317,6 +383,12 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 	if d.cfg.StateDir != "" {
 		if se, ok := eng.(statefulEngine); ok {
 			statePath := filepath.Join(d.cfg.StateDir, strings.ToLower(r.Identity.ED2KFileHash)+".json")
+			// A piece bitmap is only meaningful for the file it was written
+			// into. A task recreated with another output dir (or after the
+			// file was removed) would "resume" as complete against an empty
+			// file and fail with "ed2k read truncated at 0".
+			dropStaleTransferResume(statePath, r.Identity.ED2KFileHash,
+				filepath.Join(d.cfg.OutputDir, name), size, d.cfg.Logger)
 			se.SetStatePath(statePath)
 			if lerr := se.LoadState(""); lerr != nil && d.cfg.Logger != nil {
 				d.cfg.Logger.Warn("ed2k resume state load failed; starting from zero",
@@ -324,7 +396,10 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 			}
 		}
 	}
-	handle, _, err := eng.AddLink(link, d.cfg.OutputDir)
+	// Search results embed their observed peers in the link; the resolver
+	// preserved them on the Resource. Hand them to the engine before its own
+	// source query so the first bytes do not depend on server/KAD round trips.
+	handle, _, err := eng.AddLink(link, d.cfg.OutputDir, r.Identity.ED2KSources)
 	if err != nil {
 		_ = eng.Stop()
 		return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "goed2k AddLink failed: %v", err)

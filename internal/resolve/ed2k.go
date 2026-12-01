@@ -2,6 +2,7 @@ package resolve
 
 import (
 	"encoding/hex"
+	"net"
 	"strconv"
 	"strings"
 
@@ -34,7 +35,7 @@ func (r *ED2KResolver) Match(in core.Input) bool {
 }
 
 func (r *ED2KResolver) Resolve(_ core.ResolveContext, in core.Input) (*core.Resource, error) {
-	name, size, fileHash, aich, err := ParseED2KLink(in.Raw)
+	name, size, fileHash, aich, sources, err := ParseED2KLinkWithSources(in.Raw)
 	if err != nil {
 		return nil, err
 	}
@@ -51,6 +52,7 @@ func (r *ED2KResolver) Resolve(_ core.ResolveContext, in core.Input) (*core.Reso
 		Identity: core.ProtocolIdentity{
 			ED2KFileHash: fileHash,
 			AICHRoot:     aich,
+			ED2KSources:  sources,
 		},
 		Limits: core.TaskLimits{},
 	}
@@ -61,41 +63,84 @@ func (r *ED2KResolver) Resolve(_ core.ResolveContext, in core.Input) (*core.Reso
 // No network access, no shell, no path traversal — the name is returned as-is
 // and is later sanitized by security.PathGuard before any file is written.
 func ParseED2KLink(raw string) (name string, size int64, md4hex string, aich string, err error) {
+	name, size, md4hex, aich, _, err = ParseED2KLinkWithSources(raw)
+	return
+}
+
+// ParseED2KLinkWithSources also extracts the /sources/<ip>:<port>/ hints that
+// the Web console's "add to queue" action embeds in a search result link.
+// Malformed hints are skipped: a bad peer must never invalidate a good file
+// link. The hints are carried on Resource.Identity.ED2KSources and handed to
+// the engine as initial peers (docs/27 §8.9).
+func ParseED2KLinkWithSources(raw string) (name string, size int64, md4hex string, aich string, sources []string, err error) {
 	if !strings.HasPrefix(strings.ToLower(raw), "ed2k://") {
-		return "", 0, "", "", core.Err(core.E_INVALID_INPUT, "not an ed2k:// link")
+		return "", 0, "", "", nil, core.Err(core.E_INVALID_INPUT, "not an ed2k:// link")
 	}
 	if len(raw) > 64<<10 {
-		return "", 0, "", "", core.Err(core.E_INVALID_INPUT, "ed2k link too long")
+		return "", 0, "", "", nil, core.Err(core.E_INVALID_INPUT, "ed2k link too long")
 	}
 	body := raw[len("ed2k://"):]
 	parts := strings.Split(body, "|")
 	// Canonical: "" "file" name size hash ... (leading empty before "file").
 	if len(parts) < 6 || !strings.EqualFold(parts[1], "file") {
-		return "", 0, "", "", core.Err(core.E_INVALID_INPUT, "malformed ed2k file link (want ed2k://|file|...)")
+		return "", 0, "", "", nil, core.Err(core.E_INVALID_INPUT, "malformed ed2k file link (want ed2k://|file|...)")
 	}
 	name = parts[2]
 	if name == "" || strings.ContainsAny(name, "\x00\r\n") {
-		return "", 0, "", "", core.Err(core.E_INVALID_INPUT, "ed2k link has invalid file name")
+		return "", 0, "", "", nil, core.Err(core.E_INVALID_INPUT, "ed2k link has invalid file name")
 	}
 	size, e := strconv.ParseInt(parts[3], 10, 64)
 	if e != nil || size <= 0 {
-		return "", 0, "", "", core.Err(core.E_INVALID_INPUT, "ed2k link has invalid size %q", parts[3])
+		return "", 0, "", "", nil, core.Err(core.E_INVALID_INPUT, "ed2k link has invalid size %q", parts[3])
 	}
 	md4hex = strings.ToLower(parts[4])
 	if !isHexLen(md4hex, 32) {
-		return "", 0, "", "", core.Err(core.E_INVALID_INPUT, "ed2k file hash must be 32 hex chars (MD4)")
+		return "", 0, "", "", nil, core.Err(core.E_INVALID_INPUT, "ed2k file hash must be 32 hex chars (MD4)")
 	}
-	// Trailing metadata: h=<aich 40 hex> and/or p=<sha1 40 hex>.
+	// Trailing metadata: h=<aich 40 hex>, p=<sha1 40 hex> and /sources/ hints.
 	for _, p := range parts[5:] {
-		if strings.HasPrefix(strings.ToLower(p), "h=") {
+		lower := strings.ToLower(p)
+		if strings.HasPrefix(lower, "h=") {
 			candidate := strings.ToLower(strings.TrimPrefix(p, "h="))
 			if !isHexLen(candidate, 40) {
-				return "", 0, "", "", core.Err(core.E_INVALID_INPUT, "ed2k AICH root must be 40 hex chars")
+				return "", 0, "", "", nil, core.Err(core.E_INVALID_INPUT, "ed2k AICH root must be 40 hex chars")
 			}
 			aich = candidate
+			continue
+		}
+		if strings.HasPrefix(lower, "/sources/") && len(sources) < maxED2KSourceHints {
+			body := strings.TrimSuffix(strings.TrimPrefix(p, "/sources/"), "/")
+			for _, token := range strings.Split(body, "/") {
+				if len(sources) >= maxED2KSourceHints {
+					break
+				}
+				if hint, ok := parseED2KSourceHint(token); ok {
+					sources = append(sources, hint)
+				}
+			}
 		}
 	}
-	return name, size, md4hex, aich, nil
+	return name, size, md4hex, aich, sources, nil
+}
+
+// maxED2KSourceHints keeps a malicious link from smuggling thousands of
+// connect targets into a task. It matches the search result's link cap.
+const maxED2KSourceHints = 32
+
+func parseED2KSourceHint(token string) (string, bool) {
+	host, portText, err := net.SplitHostPort(strings.TrimSpace(token))
+	if err != nil {
+		return "", false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() == nil {
+		return "", false
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port <= 0 || port > 65535 {
+		return "", false
+	}
+	return net.JoinHostPort(ip.To4().String(), strconv.Itoa(port)), true
 }
 
 func isHexLen(s string, n int) bool {

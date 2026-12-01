@@ -27,15 +27,16 @@ func (h *fakeHandle) IsFinished() bool  { return h.finished }
 func (h *fakeHandle) GetFile() *os.File { return h.file }
 
 type fakeEngine struct {
-	startErr  error
-	nodesErr  error
-	serverErr error
-	addErr    error
-	waitErr   error
-	waitBlock chan struct{} // if non-nil, Wait blocks until closed
-	handle    transferHandle
-	stopped   bool
-	addedLink string
+	startErr   error
+	nodesErr   error
+	serverErr  error
+	addErr     error
+	waitErr    error
+	waitBlock  chan struct{} // if non-nil, Wait blocks until closed
+	handle     transferHandle
+	stopped    bool
+	addedLink  string
+	addedPeers []string
 }
 
 func (e *fakeEngine) Start() error                    { return e.startErr }
@@ -48,8 +49,9 @@ func (e *fakeEngine) Wait() error {
 	return e.waitErr
 }
 func (e *fakeEngine) Stop() error { e.stopped = true; return nil }
-func (e *fakeEngine) AddLink(link, _ string) (transferHandle, string, error) {
+func (e *fakeEngine) AddLink(link, _ string, peers []string) (transferHandle, string, error) {
 	e.addedLink = link
+	e.addedPeers = append([]string(nil), peers...)
 	return e.handle, "", e.addErr
 }
 

@@ -16,6 +16,9 @@ import (
 func TestLoadStateExpandsTildeTargetPath(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// os.UserHomeDir() reads USERPROFILE on Windows and HOME elsewhere.
+	// Set both so the test exercises the same path on every platform.
+	t.Setenv("USERPROFILE", home)
 
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "state.json")

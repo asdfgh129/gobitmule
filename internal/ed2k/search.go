@@ -67,13 +67,32 @@ type SearchResult struct {
 	// Spam marks a result the filter considers fake; it is only dropped when
 	// the spam filter is enabled.
 	Spam bool
+	// SourceEndpoints are the high-ID peers observed when this file was found,
+	// rendered as "ip:port". They are carried in the ed2k link's /sources/
+	// section so a download started from a search can seed its engine with
+	// known-good peers instead of waiting for the next source query (docs/27
+	// §8.9). LowID peers are dropped: a callback is required to reach them and
+	// that handshake is not part of a link hint.
+	SourceEndpoints []string
 }
 
 func (r SearchResult) ED2KLink() string {
 	if r.FileName == "" || r.FileSize <= 0 || r.Hash == protocol.Invalid {
 		return ""
 	}
-	return FormatLink(r.FileName, r.FileSize, r.Hash)
+	link := FormatLink(r.FileName, r.FileSize, r.Hash)
+	if len(r.SourceEndpoints) == 0 {
+		return link
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimSuffix(link, "|/"))
+	b.WriteString("/sources/")
+	for _, ep := range r.SourceEndpoints {
+		b.WriteString(ep)
+		b.WriteByte('/')
+	}
+	b.WriteString("|/")
+	return b.String()
 }
 
 type SearchSnapshot struct {
@@ -297,6 +316,7 @@ func (s *searchTask) mergeResult(result SearchResult) {
 			existing.FileType = result.FileType
 		}
 		existing.Source |= result.Source
+		existing.SourceEndpoints = mergeSourceEndpoints(existing.SourceEndpoints, result.SourceEndpoints)
 		s.results[key] = existing
 	} else {
 		s.results[key] = result
@@ -304,10 +324,43 @@ func (s *searchTask) mergeResult(result SearchResult) {
 	s.updatedAt = CurrentTime()
 }
 
+// maxLinkSourceEndpoints bounds the /sources/ hint: a search result with a
+// thousand peers must not turn into an unbounded ed2k link.
+const maxLinkSourceEndpoints = 32
+
+func mergeSourceEndpoints(existing, incoming []string) []string {
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	out := make([]string, 0, len(existing)+len(incoming))
+	for _, list := range [][]string{existing, incoming} {
+		for _, ep := range list {
+			if ep == "" {
+				continue
+			}
+			if _, dup := seen[ep]; dup {
+				continue
+			}
+			seen[ep] = struct{}{}
+			out = append(out, ep)
+			if len(out) >= maxLinkSourceEndpoints {
+				return out
+			}
+		}
+	}
+	return out
+}
+
 func makeSearchResultFromServer(entry serverproto.SharedFileEntry) SearchResult {
 	result := SearchResult{
 		Hash:   entry.Hash,
 		Source: SearchResultServer,
+	}
+	// A server search answer carries the publishing client's ID/port. HighIDs
+	// are directly diallable and are the best possible initial peers for a
+	// transfer started from this result.
+	if entry.ClientID != 0 && entry.Port > 0 && !IsLowID(entry.ClientID) {
+		result.SourceEndpoints = []string{
+			protocol.NewEndpoint(entry.ClientID, int(entry.Port)).String(),
+		}
 	}
 	if name, ok := entry.StringTag(protocol.FTFilename); ok {
 		result.FileName = name
@@ -346,6 +399,9 @@ func makeSearchResultFromKAD(entry kadproto.SearchEntry) SearchResult {
 	result := SearchResult{
 		Hash:   entry.ID.Hash,
 		Source: SearchResultKAD,
+	}
+	if ep, ok := entry.SourceEndpoint(); ok && ep.Defined() && !IsLowID(ep.IP()) {
+		result.SourceEndpoints = []string{ep.String()}
 	}
 	if name, ok := entry.StringTag(protocol.FTFilename); ok {
 		result.FileName = name

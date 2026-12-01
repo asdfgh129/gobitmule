@@ -69,6 +69,10 @@ type ED2KSearchResult struct {
 	FileType        string                 `json:"fileType"`
 	Source          ED2KSearchResultSource `json:"source"`
 	ED2KLink        string                 `json:"ed2kLink"`
+	// SourceEndpoints are the "ip:port" peers observed with this result. They
+	// are already embedded in ED2KLink's /sources/ section; exposed here so
+	// callers can inspect why a task started with peers before any source query.
+	SourceEndpoints []string `json:"sourceEndpoints,omitempty"`
 	// Rating is the 0..5 quality score; Spam marks a result the spam filter
 	// considers fake (hidden when filtering is enabled). #11
 	Rating int  `json:"rating"`

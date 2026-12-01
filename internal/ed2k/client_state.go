@@ -221,7 +221,9 @@ func (c *Client) snapshotState() (*ClientState, error) {
 		state.DHT = tracker.SnapshotState()
 	}
 	for _, handle := range handles {
-		if !handle.IsValid() {
+		if !handle.IsValid() || handle.transfer.IsAborted() {
+			// An aborted transfer is a cancelled task, not resumable work.
+			// Persisting it would resurrect a cancelled download on restart.
 			continue
 		}
 		path := handle.GetFilePath()

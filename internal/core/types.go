@@ -126,9 +126,13 @@ type ProtocolIdentity struct {
 	// eD2k
 	ED2KFileHash string `json:"ed2k_file_hash,omitempty"`
 	AICHRoot     string `json:"aich_root,omitempty"`
-	UserHash     string `json:"user_hash,omitempty"`
-	IdentKeyRef  string `json:"ident_key_ref,omitempty"`
-	CreditsRef   string `json:"credits_ref,omitempty"`
+	// ED2KSources are "ip:port" peers carried by an ed2k link's /sources/
+	// section. They seed the engine as soon as the transfer is added, so a
+	// download started from a search does not wait for the next source query.
+	ED2KSources []string `json:"ed2k_sources,omitempty"`
+	UserHash    string   `json:"user_hash,omitempty"`
+	IdentKeyRef string   `json:"ident_key_ref,omitempty"`
+	CreditsRef  string   `json:"credits_ref,omitempty"`
 
 	// Adaptive streams
 	VariantID  string `json:"variant_id,omitempty"`

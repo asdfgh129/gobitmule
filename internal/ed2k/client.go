@@ -1,6 +1,7 @@
 package goed2k
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -340,6 +342,16 @@ func (c *Client) Wait() error {
 func (c *Client) Stop() error {
 	var err error
 	c.closeOnce.Do(func() {
+		// Stop() is also the scheduler's cancel path. Abort every live
+		// transfer BEFORE the session's listener/disk pump is torn down:
+		// otherwise a block already requested can still land after the task
+		// was cancelled, leaving a phantom progress sample behind (docs/27
+		// §8.9 "core 与引擎取消语义不同步").
+		for _, h := range c.session.GetTransfers() {
+			if h.transfer != nil && !h.transfer.IsAborted() {
+				_ = h.transfer.Abort(false)
+			}
+		}
 		if c.started {
 			close(c.stopCh)
 			if tracker := c.GetDHTTracker(); tracker != nil {
@@ -483,6 +495,14 @@ func (c *Client) ConnectSavedServer() error {
 }
 
 func (c *Client) AddLink(linkValue, outputDir string) (TransferHandle, string, error) {
+	return c.AddLinkWithSources(linkValue, outputDir, nil)
+}
+
+// AddLinkWithSources adds a transfer and seeds it with the peers observed by
+// the search that produced the link. Normal downloads pass no hints and only
+// get RequestSourcesNow; a search-originated task gets a direct head start so
+// it does not have to wait for a server/KAD round trip before its first block.
+func (c *Client) AddLinkWithSources(linkValue, outputDir string, initialPeers []string) (TransferHandle, string, error) {
 	link, err := ParseEMuleLink(linkValue)
 	if err != nil {
 		return TransferHandle{}, "", err
@@ -504,13 +524,59 @@ func (c *Client) AddLink(linkValue, outputDir string) (TransferHandle, string, e
 		logx.Debug("transfer added", "file", link.StringValue, "hash", link.Hash.String(), "size", link.NumberValue, "path", targetPath)
 		if handle.transfer != nil {
 			requested := c.session.RequestSourcesNow(handle.transfer)
-			logx.Debug("initial source discovery requested", "hash", link.Hash.String(), "requested", requested)
+			seeded := seedTransferPeers(handle.transfer, initialPeers)
+			logx.Debug("initial source discovery requested", "hash", link.Hash.String(),
+				"requested", requested, "seeded", seeded)
 		}
 		_ = c.saveStateIfConfigured()
 		c.emitStatusUpdate()
 		c.emitTransferProgressUpdate(true)
 	}
 	return handle, targetPath, err
+}
+
+// seedTransferPeers injects the search-observed high-ID peers into a freshly
+// added transfer. Hints are validated like any other network input: only
+// IPv4:port pairs with a routable (non-LowID) client ID reach the peer policy.
+// Bad hints are ignored so a stale search result cannot fail the download.
+func seedTransferPeers(t *Transfer, peers []string) int {
+	if t == nil || len(peers) == 0 {
+		return 0
+	}
+	added, seen := 0, make(map[string]struct{}, len(peers))
+	for _, raw := range peers {
+		host, portText, err := net.SplitHostPort(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		port, err := strconv.Atoi(portText)
+		if err != nil || port <= 0 || port > 65535 {
+			continue
+		}
+		ip := net.ParseIP(host)
+		if ip == nil || ip.To4() == nil {
+			continue
+		}
+		// Endpoint.IP() stores the address little-endian for String(), while
+		// IsLowID expects the eMule client ID (network byte order, big-endian).
+		clientID := int32(binary.BigEndian.Uint32(ip.To4()))
+		if IsLowID(clientID) {
+			continue
+		}
+		ep, err := protocol.EndpointFromString(host, port)
+		if err != nil || !ep.Defined() {
+			continue
+		}
+		key := ep.String()
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		if err := t.AddPeer(ep, int(PeerDHT)); err == nil {
+			added++
+		}
+	}
+	return added
 }
 
 func (c *Client) loadServerMet(source string) (*serverproto.ServerMet, error) {

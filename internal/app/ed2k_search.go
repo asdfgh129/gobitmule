@@ -254,6 +254,7 @@ func snapshotStatus(s goed2k.SearchSnapshot) api.ED2KSearchStatus {
 			FileType:        r.FileType,
 			Source:          toResultSource(r.Source),
 			ED2KLink:        r.ED2KLink(),
+			SourceEndpoints: append([]string(nil), r.SourceEndpoints...),
 			Rating:          r.Rating,
 			Spam:            r.Spam,
 		})

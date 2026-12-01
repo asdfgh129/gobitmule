@@ -15,6 +15,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > （首条为 2026-11-10 的覆盖率债清零）。标签 message 附本文件摘要。
 
 ### Fixed
+- **修正 `~` 路径迁移测试的 Windows 假设（2026-12-01）**：同步 `docs/28` 的提交后，
+  `TestLoadStateExpandsTildeTargetPath` 只设置 `HOME`，而 `os.UserHomeDir()` 在 Windows
+  读 `USERPROFILE`，导致全量测试把迁移路径指向真实用户目录而失败。测试改为同时设置两者，
+  生产逻辑不变。
+- **docs/27 三项遗留缺陷闭环（2026-12-01）**：详见 [`docs/27`](docs/27-eD2k-真实下载实测与续传修复报告.md) §11。
+  - **搜索发现的源未注入下载**：KAD/服务器搜索结果原来只回传文件元数据，源端点在
+    `SearchResult` 处被丢弃，任务只能等下一次服务器/KAD 查源。现在结果携带经校验的高 ID
+    端点（`ip:port`），写入 ed2k 链接的 `/sources/` 段；`resolve` 解析并存入
+    `Resource.Identity.ED2KSources`，transport 在 `AddLink` 时交给引擎，引擎用
+    `Transfer.AddPeer` 作为初始源注入。恶意/过期端点被忽略，不影响任务创建。
+  - **core 与引擎取消语义不同步**：`Client.Stop()` 原来只关会话与监听，已请求块可能在
+    任务取消后落地。现在先对全部活跃 transfer 调 `Abort(false)`，并从持久化状态里排除
+    已中止的 transfer，避免取消过的下载在重启后复活。
+  - **重复创建已完成任务报 `ed2k read truncated at 0`**：引擎 resume 位图只描述写入它的
+    那个文件；路径变更或文件被删后仍被当作“已完成”。现在 `Open` 在加载 resume 前丢弃
+    与目标路径不符（或文件已缺失、声称完成但大小不符）的单条记录，保留 user hash、
+    信用与其他传输状态，任务从零重新开始而不是读空文件。
 - **macOS LowID 实测暴露的三处缺陷（2026-12-01）**：详见
   [`docs/28`](docs/28-eD2k-macOS-LowID实测与缺陷修复报告.md)。
   - **`~` 只在 `downloadDir` 上展开**：`ed2k.outputDir` 等 8 个路径字段原样使用，`~` 被当作
