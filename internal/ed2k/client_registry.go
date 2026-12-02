@@ -84,6 +84,34 @@ func ActiveNetworkStatus() ActiveNetworkSnapshot {
 
 // ActivePeerStatuses returns all peers currently attached to any registered
 // engine, deduplicated by transfer hash + endpoint.
+// ActiveTransferSnapshots returns local transfer snapshots from every
+// registered engine, deduplicated by transfer hash. The Web console uses it to
+// draw the file's local part bitmap: eD2k keeps verified pieces in the engine,
+// not in the scheduler's chunk table, so the chunk-derived detail.bitfield is
+// all zeros while an eD2k download is in flight.
+func ActiveTransferSnapshots() []TransferSnapshot {
+	activeClients.RLock()
+	clients := make([]*Client, 0, len(activeClients.clients))
+	for c := range activeClients.clients {
+		clients = append(clients, c)
+	}
+	activeClients.RUnlock()
+
+	out := make([]TransferSnapshot, 0)
+	seen := make(map[string]struct{})
+	for _, c := range clients {
+		for _, snap := range c.TransferSnapshots() {
+			key := snap.Hash.String()
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, snap)
+		}
+	}
+	return out
+}
+
 func ActivePeerStatuses() []ClientPeerSnapshot {
 	activeClients.RLock()
 	clients := make([]*Client, 0, len(activeClients.clients))

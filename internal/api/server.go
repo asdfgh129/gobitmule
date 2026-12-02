@@ -52,6 +52,15 @@ type Options struct {
 	// Sources optionally enriches task details with the live eD2k peer list.
 	// Nil keeps sources out of the response instead of fabricating them.
 	Sources TaskSourceProvider
+	// LocalBitfield optionally replaces the chunk-derived bitmap with the
+	// engine's live piece bitmap (eD2k downloads hold pieces in the engine).
+	LocalBitfield TaskLocalBitfieldProvider
+}
+
+// TaskLocalBitfieldProvider reports the engine's verified-piece bitmap as
+// (hex, total pieces, have count, piece size, ok).
+type TaskLocalBitfieldProvider interface {
+	TaskLocalBitfield(ctx context.Context, hash string) (string, int, int, int64, bool)
 }
 
 // TaskSourceProvider is implemented by the daemon's eD2k adapter.
@@ -75,6 +84,7 @@ type Server struct {
 	search       ED2KSearchProvider
 	network      ED2KNetworkProvider
 	sources      TaskSourceProvider
+	bitfield     TaskLocalBitfieldProvider
 	// rpc is the optional L1 aria2 facade (ADR-0031). Nil when disabled, in
 	// which case /jsonrpc is not registered and returns 404.
 	rpc *rpcFacade
@@ -97,7 +107,7 @@ func New(opts Options) *Server {
 		mux: http.NewServeMux(), authToken: opts.AuthToken,
 		requireAuth: opts.RequireAuth, idempotent: make(map[string]core.TaskID),
 		eventHistory: opts.EventHistory, search: opts.Search, network: opts.Network,
-		sources: opts.Sources,
+		sources: opts.Sources, bitfield: opts.LocalBitfield,
 		tickets: make(map[string]time.Time),
 	}
 	// ADR-0031: opt-in L1 aria2 facade. When disabled the JSON-RPC routes are
@@ -438,7 +448,35 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.enrichSources(r.Context(), d)
+	s.enrichLocalBitfield(r.Context(), d)
 	writeJSON(w, http.StatusOK, d)
+}
+
+// enrichLocalBitfield replaces the chunk-table bitmap with the eD2k engine's
+// live piece bitmap while a download is in flight. It is best-effort: a stopped
+// engine or a non-eD2k task keeps the scheduler's chunk-derived values.
+func (s *Server) enrichLocalBitfield(ctx context.Context, d *core.TaskDetail) {
+	if s == nil || s.bitfield == nil || d == nil || d.Input == "" {
+		return
+	}
+	hash := ""
+	if d.Resource != nil {
+		hash = strings.TrimSpace(d.Resource.Identity.ED2KFileHash)
+	}
+	if hash == "" {
+		hash = ed2kHashFromInput(d.Input)
+	}
+	if hash == "" {
+		return
+	}
+	hexBits, total, have, pieceLen, ok := s.bitfield.TaskLocalBitfield(ctx, hash)
+	if !ok || total <= 0 {
+		return
+	}
+	d.Bitfield = hexBits
+	d.NumPieces = total
+	d.PieceLength = pieceLen
+	d.ChunksVerified = have
 }
 
 // enrichSources attaches the live eD2k peer list to a task detail. It is

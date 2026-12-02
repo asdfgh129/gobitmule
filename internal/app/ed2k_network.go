@@ -442,6 +442,28 @@ func (a *ed2kSearchAdapter) BootstrapKadFromPeers(ctx context.Context) (api.ED2K
 	return status, nil
 }
 
+// TaskLocalBitfield returns the engine's own verified-piece bitmap for an eD2k
+// download. eD2k pieces are 9728000 bytes (not the scheduler's 4MiB chunks) and
+// stay in the engine until the whole file is finished, so the chunk-derived
+// TaskDetail.bitfield is all zeros while bytesDone grows. The Web console uses
+// this to paint the real local part map.
+func (a *ed2kSearchAdapter) TaskLocalBitfield(ctx context.Context, hash string) (string, int, int, int64, bool) {
+	if err := ctx.Err(); err != nil {
+		return "", 0, 0, 0, false
+	}
+	for _, snap := range goed2k.ActiveTransferSnapshots() {
+		if !strings.EqualFold(snap.Hash.String(), hash) {
+			continue
+		}
+		pieces := snap.Status.Pieces
+		if pieces.Len() <= 0 {
+			continue
+		}
+		return pieces.HexString(), pieces.Len(), pieces.Count(), goed2k.PieceSize, true
+	}
+	return "", 0, 0, 0, false
+}
+
 // TaskSources exposes the live peer list of eD2k download tasks. It reads the
 // registered per-task engines (not the search client), so the Web console can
 // show eMule-style source state/queue/speed columns while a task is running.

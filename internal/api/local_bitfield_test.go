@@ -1,0 +1,57 @@
+package api
+
+import (
+	"context"
+	"testing"
+
+	"github.com/asdfgh129/gobitmule/internal/core"
+)
+
+type fakeLocalBitfieldProvider struct {
+	calledHash string
+	hex        string
+	total      int
+	have       int
+	pieceLen   int64
+	ok         bool
+}
+
+func (f *fakeLocalBitfieldProvider) TaskLocalBitfield(_ context.Context, hash string) (string, int, int, int64, bool) {
+	f.calledHash = hash
+	return f.hex, f.total, f.have, f.pieceLen, f.ok
+}
+
+func TestEnrichLocalBitfieldFromEngine(t *testing.T) {
+	const hash = "7221BFD00304905F4C282A1FBB5E9586"
+	p := &fakeLocalBitfieldProvider{hex: "f0", total: 8, have: 4, pieceLen: 9728000, ok: true}
+	s := &Server{bitfield: p}
+	d := &core.TaskDetail{
+		Task:        core.Task{Input: "ed2k://|file|name|1234|" + hash + "|/"},
+		Bitfield:    "00",
+		NumPieces:   1,
+		PieceLength: 4194304,
+	}
+	s.enrichLocalBitfield(context.Background(), d)
+	if p.calledHash != hash {
+		t.Fatalf("provider hash = %q, want %q", p.calledHash, hash)
+	}
+	if d.Bitfield != "f0" || d.NumPieces != 8 || d.ChunksVerified != 4 || d.PieceLength != 9728000 {
+		t.Fatalf("detail not enriched: %+v", d)
+	}
+}
+
+func TestEnrichLocalBitfieldKeepsChunksWhenNoEngine(t *testing.T) {
+	const hash = "7221BFD00304905F4C282A1FBB5E9586"
+	p := &fakeLocalBitfieldProvider{ok: false}
+	s := &Server{bitfield: p}
+	d := &core.TaskDetail{
+		Task:        core.Task{Input: "ed2k://|file|name|1234|" + hash + "|/"},
+		Bitfield:    "00",
+		NumPieces:   1,
+		PieceLength: 4194304,
+	}
+	s.enrichLocalBitfield(context.Background(), d)
+	if d.Bitfield != "00" || d.NumPieces != 1 || d.PieceLength != 4194304 {
+		t.Fatalf("detail should keep chunk bitfield: %+v", d)
+	}
+}

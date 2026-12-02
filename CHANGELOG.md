@@ -14,7 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > 标「2026-11-09 评审闭环」的条目已随 `v0.1.0` 附注标签发布；自该标签起的 P1 变更记入本段
 > （首条为 2026-11-10 的覆盖率债清零）。标签 message 附本文件摘要。
 
+### Added
+- **任务详情显示本地 eD2k 分块位图（2026-12-02）**：点击任务 → 概览页现在有「文件分块」
+  条形图，直观展示哪些块已校验、哪些待下载，并标注每块大小。根因是 eD2k 下载期间
+  `bytesDone` 走内存 overlay 持续增长，但 scheduler 的 chunks 表要等整文件下载完才写，
+  导致 `detail.bitfield` 全零。现在从活跃引擎的 `TransferStatus.Pieces` 取真实位图
+  （MSB-first hex，前端已有解码器），经 `TaskLocalBitfieldProvider` 注入 API detail，
+  `numPieces`/`chunksVerified`/`pieceLength` 改用引擎的 9728000 字节分块语义；非 eD2k
+  任务或引擎已停止时保留原 chunks 位图。设置 → eMule 同时显示只读的临时文件位置
+  （`downloadDir` + `tempSuffix`），此前该值只在只读 JSON 组里出现。
+- **eD2k 哈希校验工具（2026-12-02）**：`tools/ed2khashcheck` 用项目协议的
+  `HashFromHashSet` 复算分块根 MD4，避免 OpenSSL 3 禁用 MD4 与手动字节序猜测。
+
 ### Fixed
+- **前端单文件构建在符号链接工作区失败（2026-12-02）**：`web/vite.config.ts` 的
+  `root` 用 `import.meta.url` 解析，node 沿符号链接把工作区解析到另一盘符（C: → F:），
+  而 rollup 拒绝跨盘符的绝对 `fileName`。改为 `realpathSync(process.cwd())` 让 root 与
+  Vite 的 HTML id 处于同一真实路径。
 - **修正 `~` 路径迁移测试的 Windows 假设（2026-12-01）**：同步 `docs/28` 的提交后，
   `TestLoadStateExpandsTildeTargetPath` 只设置 `HOME`，而 `os.UserHomeDir()` 在 Windows
   读 `USERPROFILE`，导致全量测试把迁移路径指向真实用户目录而失败。测试改为同时设置两者，

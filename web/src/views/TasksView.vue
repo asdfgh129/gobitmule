@@ -220,6 +220,23 @@ const sidecars = () => Object.keys(session.health?.sidecars ?? {})
             <span v-if="tasks.detail.bytesUploaded">已上传 {{ formatBytes(tasks.detail.bytesUploaded) }}</span>
           </div>
         </div>
+        <div v-if="tasks.detail.bitfield && tasks.detail.numPieces" class="local-pieces">
+          <div class="local-pieces__head">
+            <span>文件分块</span>
+            <span class="mono muted">{{ tasks.detail.chunksVerified }} / {{ tasks.detail.numPieces }} 块已校验</span>
+          </div>
+          <PieceMap
+            :piece-map="tasks.detail.bitfield"
+            :pieces="tasks.detail.numPieces"
+            :progress-known="true"
+            :bins="120"
+          />
+          <div class="local-pieces__legend">
+            <span><i class="legend-swatch legend-swatch--have"></i>已下载</span>
+            <span><i class="legend-swatch legend-swatch--missing"></i>待下载</span>
+            <span class="mono muted">每块 {{ formatBytes(tasks.detail.pieceLength) }}</span>
+          </div>
+        </div>
         <div class="kv-grid">
           <div class="kv"><span>实时速度</span><strong>{{ formatRate(tasks.detail.speed) }}</strong></div>
           <div class="kv"><span>预计剩余</span><strong>{{ formatEta(tasks.detail.eta) }}</strong></div>

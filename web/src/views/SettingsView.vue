@@ -276,6 +276,11 @@ function applyToken(): void {
             <input v-model="ed2k.outputDir" type="text" placeholder="例如 /path/to/downloads/ed2k" @input="ed2kDirty = true" />
             <span class="field__hint">仅 eD2k 下载任务使用；搜索与节点浏览无需配置</span>
           </label>
+          <div class="field field--full">
+            <span class="field__label">临时文件位置（下载中）</span>
+            <span class="mono field__readonly">{{ session.config?.downloadDir || '未配置' }}/&lt;文件名&gt;{{ session.config?.tempSuffix || '.part' }}</span>
+            <span class="field__hint">下载中的 .part 临时文件与完成文件同目录；由全局 downloadDir + tempSuffix 决定，需重启守护进程后生效</span>
+          </div>
           <div class="field">
             <span class="field__label">安全标识（Secure Ident）</span>
             <label class="switch">
