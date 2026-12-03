@@ -184,6 +184,14 @@ const taskEvents = (): UDEvent[] => {
   }
   return list
 }
+// Upload-side events are separate from the live queue snapshot: they keep a
+// short history of requests, queueing, accept and part transfers even after a
+// peer disconnects and disappears from the uploaders table.
+const uploadEvents = (): UDEvent[] =>
+  events.items.filter(
+    (e) => e.taskId === tasks.detail?.id && String(e.payload?.op ?? '').startsWith('upload.'),
+  )
+
 const sidecars = () => Object.keys(session.health?.sidecars ?? {})
 
 const identity = computed<Record<string, unknown>>(
@@ -634,6 +642,10 @@ const identityRows = computed(() => {
               </tr>
             </tbody>
           </table>
+        </div>
+        <div v-if="uploadEvents().length" class="upload-history">
+          <h4>最近上传事件</h4>
+          <EventFeed :events="uploadEvents()" :limit="30" compact />
         </div>
       </div>
 

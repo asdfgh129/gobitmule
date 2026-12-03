@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > （首条为 2026-11-10 的覆盖率债清零）。标签 message 附本文件摘要。
 
 ### Added
+- **补上传侧事件记录（2026-12-03）**：此前事件流只记录下载方视角（向对方请求、对方回块），
+  上传方操作没有事件，任务详情「上传」Tab 只有瞬时队列快照。现在引擎在收到 StartUpload /
+  RequestParts、加入上传队列、发送 QueueRanking / AcceptUpload、发送 SendingPart、上传
+  结束等关键路径写入协议日志，事件层归类为 `upload.request` / `upload.queue` /
+  `upload.accept` / `upload.transfer` / `upload.session`（与下载侧 `peer.*` 方向分开），
+  并加 10 秒去重避免分片日志刷屏。「上传」Tab 增加最近 30 条上传事件，事件流补齐标签。
+  新增 `TestClassifyUploadOperations` 覆盖方向区分、字节数与去重键。
 - **任务列表实时速度与用户数、详情新增上传 Tab（2026-12-03）**：任务列表每 3 秒
   刷新，显示下载速度、上传速度，以及正在给我们上传 / 我们从其下载的用户数；详情
   「概览」同步显示上传速度与用户数。新增「上传」Tab，列出本地上传队列中的客户端、
@@ -48,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HashFromHashSet` 复算分块根 MD4，避免 OpenSSL 3 禁用 MD4 与手动字节序猜测。
 
 ### Fixed
+- **修复任务列表速度与用户数恒为空（2026-12-03）**：`daemon.go` 已把
+  `Options.Runtime: adapter` 传给 `api.New`，但构造函数漏写 `s.runtime = opts.Runtime`，
+  导致 `enrichRuntime()` 因 `s.runtime == nil` 直接返回，任务列表/详情根本没有
+  `downloadRate/uploadRate/downloadUsers/uploadUsers` 字段。现补齐赋值，并新增
+  `TestNewWiresTaskRuntimeProvider` 覆盖构造函数接线，避免只测到手工构造的 Server。
 - **补齐与 eMule 的信用差距（2026-12-03）**：同一文件在 eMule 中能 4 源并发、分享率
   15.05%，ud 却长期 0 速且 rank=1076。逐项核对后确认分块大小、HighID、超时、UDP reask
   都已对齐，主因是 eMule 靠长期上传积累的信用与队首位置；同时发现三处可修缺陷：

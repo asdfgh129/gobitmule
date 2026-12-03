@@ -137,7 +137,7 @@ func New(opts Options) *Server {
 		mux: http.NewServeMux(), authToken: opts.AuthToken,
 		requireAuth: opts.RequireAuth, idempotent: make(map[string]core.TaskID),
 		eventHistory: opts.EventHistory, search: opts.Search, network: opts.Network,
-		sources: opts.Sources, bitfield: opts.LocalBitfield,
+		sources: opts.Sources, bitfield: opts.LocalBitfield, runtime: opts.Runtime,
 		tickets: make(map[string]time.Time),
 	}
 	// ADR-0031: opt-in L1 aria2 facade. When disabled the JSON-RPC routes are

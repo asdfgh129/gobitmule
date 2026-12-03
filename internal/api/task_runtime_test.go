@@ -34,6 +34,24 @@ func TestEnrichRuntimeFromEngine(t *testing.T) {
 	}
 }
 
+func TestNewWiresTaskRuntimeProvider(t *testing.T) {
+	// Regression: daemon.go passes Options.Runtime, but New() used to drop it,
+	// leaving s.runtime nil so every task list/detail had no live speed columns.
+	const hash = "7221BFD00304905F4C282A1FBB5E9586"
+	p := &fakeTaskRuntimeProvider{snapshot: TaskRuntimeSnapshot{
+		DownloadRate: 4321, UploadRate: 65, DownloadUsers: 3, UploadUsers: 2,
+	}, ok: true}
+	s := New(Options{Runtime: p})
+	if s.runtime == nil {
+		t.Fatal("New(Options{Runtime: ...}) did not wire the runtime provider")
+	}
+	task := &core.Task{Input: "ed2k://|file|name|1234|" + hash + "|/"}
+	s.enrichRuntime(context.Background(), task)
+	if p.calledHash != hash || task.DownloadRate != 4321 || task.UploadUsers != 2 {
+		t.Fatalf("constructor-wired runtime not used: providerHash=%q task=%+v", p.calledHash, task)
+	}
+}
+
 func TestEnrichRuntimeKeepsZerosWithoutEngine(t *testing.T) {
 	s := &Server{runtime: &fakeTaskRuntimeProvider{ok: false}}
 	task := &core.Task{}

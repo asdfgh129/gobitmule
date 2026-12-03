@@ -111,7 +111,7 @@ func (r *ed2kEventRelay) shouldEmit(a ed2kActivity) bool {
 	}
 	ttl := int64(1500)
 	switch a.op {
-	case "peer.transfer", "peer.status":
+	case "peer.transfer", "peer.status", "upload.accept", "upload.request", "upload.queue", "upload.transfer", "upload.session":
 		ttl = 10000
 	case "source.query", "kad.query":
 		ttl = 2000
@@ -265,6 +265,8 @@ var (
 	ed2kCountPattern    = regexp.MustCompile(`count=(\d+)`)
 	ed2kRankPattern     = regexp.MustCompile(`rank=(\d+)`)
 	ed2kCodePattern     = regexp.MustCompile(`code=(-?\d+)`)
+	ed2kBytesPattern    = regexp.MustCompile(`bytes=(\d+)`)
+	ed2kBlocksPattern   = regexp.MustCompile(`blocks=(\d+)`)
 )
 
 func firstEndpoint(msg string) string {
@@ -413,6 +415,12 @@ func classifyED2KActivity(record goed2k.ActivityRecord) ed2kActivity {
 	case strings.Contains(msg, "<- HashSetAnswer"):
 		a.op, a.phase, a.level = "peer.status", "response", "success"
 		a.summary = fmt.Sprintf("%s 应答哈希集：%s", a.endpoint, afterPrefix(msg, "HashSetAnswer"))
+	case strings.Contains(msg, "<- StartUpload"):
+		a.op, a.phase = "upload.request", "request"
+		a.summary = fmt.Sprintf("%s 请求下载文件（%s）", a.endpoint, shortED2KHash(a.hash))
+	case strings.Contains(msg, "upload request rejected"):
+		a.op, a.phase, a.level = "upload.request", "failed", "warn"
+		a.summary = fmt.Sprintf("拒绝 %s 的下载请求：无此文件或不可上传", a.endpoint)
 	case strings.Contains(msg, "<- QueueRanking"):
 		a.op, a.phase, a.level = "peer.queue", "response", "warn"
 		if m := ed2kRankPattern.FindStringSubmatch(msg); len(m) == 2 {
@@ -427,6 +435,39 @@ func classifyED2KActivity(record goed2k.ActivityRecord) ed2kActivity {
 	case strings.Contains(msg, "-> StartUpload"):
 		a.op, a.phase = "peer.transfer", "request"
 		a.summary = fmt.Sprintf("向 %s 发送 StartUpload", a.endpoint)
+	case strings.Contains(msg, "-> QueueRanking"):
+		a.op, a.phase = "upload.queue", "response"
+		if m := ed2kRankPattern.FindStringSubmatch(msg); len(m) == 2 {
+			a.count, _ = strconv.Atoi(m[1])
+			a.summary = fmt.Sprintf("%s 在上传队列第 %d 位", a.endpoint, a.count)
+		} else {
+			a.summary = fmt.Sprintf("%s 已进入我们的上传队列", a.endpoint)
+		}
+		a.dedupe = "upload.queue|" + a.endpoint
+	case strings.Contains(msg, "-> AcceptUpload"):
+		a.op, a.phase, a.level = "upload.accept", "response", "success"
+		a.summary = fmt.Sprintf("接受 %s 的下载请求，开始传块（%s）", a.endpoint, shortED2KHash(a.hash))
+		a.dedupe = "upload.accept|" + a.endpoint
+	case strings.Contains(msg, "<- RequestParts32"), strings.Contains(msg, "<- RequestParts64"):
+		a.op, a.phase = "upload.request", "parts"
+		if m := ed2kBlocksPattern.FindStringSubmatch(msg); len(m) == 2 {
+			a.count, _ = strconv.Atoi(m[1])
+		}
+		a.summary = fmt.Sprintf("%s 请求 %d 个分块（%s）", a.endpoint, a.count, shortED2KHash(a.hash))
+		a.dedupe = "upload.request|" + a.endpoint
+	case strings.Contains(msg, "-> SendingPart"):
+		a.op, a.phase, a.level = "upload.transfer", "progress", "success"
+		if m := ed2kBytesPattern.FindStringSubmatch(msg); len(m) == 2 {
+			a.count, _ = strconv.Atoi(m[1])
+		}
+		a.summary = fmt.Sprintf("向 %s 发送分块 %s（%s）", a.endpoint, formatED2KBytes(a.count), shortED2KHash(a.hash))
+		a.dedupe = "upload.transfer|" + a.endpoint + "|" + a.hash
+	case strings.Contains(msg, "upload finished"):
+		a.op, a.phase, a.level = "upload.session", "done", "success"
+		if m := ed2kBytesPattern.FindStringSubmatch(msg); len(m) == 2 {
+			a.count, _ = strconv.Atoi(m[1])
+		}
+		a.summary = fmt.Sprintf("完成向 %s 上传 %s（%s）", a.endpoint, formatED2KBytes(a.count), shortED2KHash(a.hash))
 	case strings.Contains(msg, "-> RequestParts"):
 		a.op, a.phase = "peer.transfer", "request"
 		a.summary = fmt.Sprintf("向 %s 请求分块：%s", a.endpoint, afterPrefix(msg, "RequestParts"))
@@ -526,4 +567,19 @@ func formatED2KSize(n int64) string {
 	}
 	const unit = 1024 * 1024
 	return fmt.Sprintf("%.1f MiB", float64(n)/unit)
+}
+
+// formatED2KBytes renders a single upload fragment, which is usually far smaller
+// than one MiB and would show up as "0.0 MiB" with formatED2KSize.
+func formatED2KBytes(n int) string {
+	switch {
+	case n <= 0:
+		return "0 B"
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1024*1024))
+	}
 }

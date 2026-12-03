@@ -185,6 +185,11 @@ const ed2kOpLabels: Record<string, string> = {
   'peer.status': '文件状态',
   'peer.queue': '远端排队',
   'peer.transfer': '分块传输',
+  'upload.request': '下载请求',
+  'upload.queue': '上传排队',
+  'upload.accept': '接受上传',
+  'upload.transfer': '正在上传',
+  'upload.session': '上传完成',
   'peer.state': '连接状态',
   'server.login': '服务器登录',
   'server.state': '服务器状态',
@@ -201,6 +206,7 @@ export function eventPhaseLabel(phase: string): string {
   const labels: Record<string, string> = {
     request: '请求', response: '应答', failed: '失败', skipped: '跳过',
     dropped: '丢弃', disconnect: '断开', state: '状态',
+    parts: '分块', progress: '传输', done: '完成',
   }
   return labels[phase] || phase || ''
 }

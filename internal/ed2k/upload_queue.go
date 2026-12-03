@@ -121,6 +121,10 @@ func (q *UploadQueue) RemoveFromUploadQueue(client *PeerConnection) bool {
 		removed = true
 	}
 	if removed {
+		if client.transfer != nil {
+			debugPeerf("peer %s upload finished bytes=%d hash=%s",
+				client.endpoint.String(), client.Statistics().TotalPayloadUpload(), client.transfer.GetHash().String())
+		}
 		client.SetUploadState(UploadStateNone)
 		client.ClearUploadBlockRequests()
 	}

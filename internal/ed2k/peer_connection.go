@@ -871,6 +871,11 @@ func (p *PeerConnection) SendStartUpload(hash protocol.Hash) {
 }
 
 func (p *PeerConnection) SendAcceptUpload() {
+	hash := ""
+	if p.transfer != nil {
+		hash = p.transfer.GetHash().String()
+	}
+	debugPeerf("peer %s -> AcceptUpload hash=%s", p.endpoint.String(), hash)
 	packet := clientproto.AcceptUpload{}
 	if raw, err := p.combiner.Pack("client.AcceptUpload", &packet); err == nil {
 		p.QueuePacket(raw)
@@ -878,6 +883,11 @@ func (p *PeerConnection) SendAcceptUpload() {
 }
 
 func (p *PeerConnection) SendQueueRanking(rank uint16) {
+	hash := ""
+	if p.transfer != nil {
+		hash = p.transfer.GetHash().String()
+	}
+	debugPeerf("peer %s -> QueueRanking rank=%d hash=%s", p.endpoint.String(), rank, hash)
 	packet := clientproto.QueueRanking{Rank: rank}
 	if raw, err := p.combiner.Pack("client.QueueRanking", &packet); err == nil {
 		p.QueuePacket(raw)
@@ -949,6 +959,7 @@ func (p *PeerConnection) SendPart(begin, end int64, payload []byte) error {
 		}
 		p.QueuePacketWithStats(raw, int64(protoSize), int64(len(payload)))
 		p.session.Credits().AddUploaded(p.remoteHash, int64(len(payload)))
+		debugPeerf("peer %s -> SendingPart bytes=%d hash=%s", p.endpoint.String(), len(payload), p.transfer.GetHash().String())
 		return nil
 	}
 	packet := clientproto.SendingPart64{
@@ -962,6 +973,7 @@ func (p *PeerConnection) SendPart(begin, end int64, payload []byte) error {
 	}
 	p.QueuePacketWithStats(raw, int64(protoSize), int64(len(payload)))
 	p.session.Credits().AddUploaded(p.remoteHash, int64(len(payload)))
+	debugPeerf("peer %s -> SendingPart bytes=%d hash=%s", p.endpoint.String(), len(payload), p.transfer.GetHash().String())
 	return nil
 }
 
@@ -1440,8 +1452,10 @@ func (p *PeerConnection) HandleClientStartUpload(value *clientproto.StartUpload)
 	if value == nil {
 		return
 	}
+	debugPeerf("peer %s <- StartUpload hash=%s", p.endpoint.String(), value.Hash.String())
 	transfer := p.attachTransferByHash(value.Hash)
 	if transfer == nil || !transfer.CanUpload() {
+		debugPeerf("peer %s upload request rejected hash=%s", p.endpoint.String(), value.Hash.String())
 		p.SendQueueRanking(1)
 		return
 	}
@@ -1470,6 +1484,7 @@ func (p *PeerConnection) HandleClientRequestParts32(value *clientproto.RequestPa
 	if value == nil {
 		return nil
 	}
+	debugPeerf("peer %s <- RequestParts32 blocks=%d hash=%s", p.endpoint.String(), value.CurrentFree, value.Hash.String())
 	transfer := p.attachTransferByHash(value.Hash)
 	if transfer == nil {
 		p.SendOutOfParts()
@@ -1496,6 +1511,7 @@ func (p *PeerConnection) HandleClientRequestParts64(value *clientproto.RequestPa
 	if value == nil {
 		return nil
 	}
+	debugPeerf("peer %s <- RequestParts64 blocks=%d hash=%s", p.endpoint.String(), value.CurrentFree, value.Hash.String())
 	transfer := p.attachTransferByHash(value.Hash)
 	if transfer == nil {
 		p.SendOutOfParts()
