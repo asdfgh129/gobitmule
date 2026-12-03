@@ -50,6 +50,27 @@ const (
 	// dried up and never recovered" — the symptom disappears only after a
 	// daemon restart clears the counters. 6 strikes = 12 min worst case.
 	deadSourceMaxStrikes = 6
+	// A source that put us in its upload queue can stay silent for minutes:
+	// eMule only sends OP_ACCEPTUPLOAD when a slot opens, so rank 700 may mean
+	// a long wait. The generic receive timeout (5s) is for dead handshakes;
+	// applying it here tore down exactly the sources that were willing to
+	// upload and made reconnects loop forever without ever reaching slot 1.
+	queuedSourceIdleTimeoutMS = int64(180000) // 3 minutes
+	// eMule opcodes.h: CONNECTION_TIMEOUT = SEC2MS(40). CEMSocket starts at that
+	// value; CUpDownClient::SetDownloadState(DS_DOWNLOADING) raises it to 4x via
+	// socket->SetTimeOut(CONNECTION_TIMEOUT*4) and restores 40s when leaving the
+	// download state. CClientReqSocket::CheckTimeOut() closes a client socket
+	// only after GetTimeOut() of *receive* silence. Our previous generic 5s
+	// receive timeout was eight times tighter than an eMule handshake and tore
+	// down live sources that had not sent FileAnswer yet.
+	emuleConnectionTimeoutMS = int64(40000)
+	emuleDownloadTimeoutMS   = int64(160000)
+	// eMule opcodes.h: DOWNLOADTIMEOUT = SEC2MS(100). CUpDownClient::
+	// CheckDownloadTimeout() sends OP_CANCELTRANSFER and switches back to
+	// DS_ONQUEUE when no complete block arrived in that window -- it does NOT
+	// close the TCP socket. The old 10s close made one slow block look like a
+	// dead peer and forced a reconnect/queue/re-negotiate cycle.
+	emuleStalledBlockTimeoutMS = int64(100000)
 )
 
 type PeerSpeed int
@@ -441,13 +462,34 @@ func (p *PeerConnection) SecondTick(tickIntervalMS int64) {
 		return
 	}
 	now := CurrentTime()
-	if now-p.lastReceive > int64(p.session.settings.PeerConnectionTimeout)*1000 {
+	if now-p.lastReceive > p.receiveIdleTimeoutMS() {
 		p.Close(ConnectionTimeout)
 		return
 	}
 	if p.hasStalledDownloadRequest(now) {
-		p.Close(ConnectionTimeout)
+		p.handleStalledDownload(now)
 	}
+}
+
+// receiveIdleTimeoutMS mirrors eMule's CClientReqSocket::CheckTimeOut():
+// CONNECTION_TIMEOUT (40s) for a normal/handshaking client socket, 4x that
+// (160s) once the download state is active. A queued source gets the longer
+// 180s window because we do not send the UDP reasks eMule uses to keep its
+// queue position warm, so its TCP connection can legitimately stay silent
+// until a slot opens.
+//
+// PeerConnectionTimeout is deliberately NOT used here: it is a dial bound
+// (see dialTimeout) and was 5s, eight times tighter than eMule. Reusing it as
+// a receive idle timeout closed peers immediately after Secure Ident, before
+// FileAnswer/QueueRanking could arrive.
+func (p *PeerConnection) receiveIdleTimeoutMS() int64 {
+	if p.remoteQueueRank > 0 && !p.transferringData && len(p.downloadQueue) == 0 {
+		return queuedSourceIdleTimeoutMS
+	}
+	if p.transfer != nil && (p.transferringData || len(p.downloadQueue) > 0) {
+		return emuleDownloadTimeoutMS
+	}
+	return emuleConnectionTimeoutMS
 }
 
 func (p *PeerConnection) Endpoint() protocol.Endpoint {
@@ -851,6 +893,9 @@ func (p *PeerConnection) HandleQueueRanking(value *clientproto.QueueRanking) {
 		return
 	}
 	p.remoteQueueRank = value.Rank
+	if p.peerInfo != nil {
+		p.peerInfo.QueueRank = value.Rank
+	}
 	debugPeerf("peer %s <- QueueRanking rank=%d (waiting for AcceptUpload)", p.endpoint.String(), value.Rank)
 }
 
@@ -1258,6 +1303,16 @@ func (p *PeerConnection) HandleHelloAnswer(value *clientproto.HelloAnswer) {
 		if tag.ID != 0xF9 {
 			continue
 		}
+		// CT_EMULE_UDPPORTS packs <Kad port:16><eD2k client UDP port:16>.
+		// eMule uses the low half for OP_REASKFILEPING; without it a queued
+		// source can only be kept alive by re-running the full TCP handshake.
+		udpPort := int(tag.UInt64 & 0xffff)
+		if udpPort > 0 && p.peerInfo != nil {
+			p.peerInfo.UDPPort = uint16(udpPort)
+		}
+		if p.peerInfo != nil {
+			p.peerInfo.UDPVer = uint8(p.remotePeerInfo.Misc1.UDPVer)
+		}
 		kadPort := int((tag.UInt64 >> 16) & 0xffff)
 		if kadPort <= 0 {
 			break
@@ -1664,7 +1719,7 @@ func (p *PeerConnection) GetInfo() PeerInfo {
 		info.State = "disconnecting"
 	case p.transferringData:
 		info.State = "downloading"
-	case p.uploadState == UploadStateOnQueue:
+	case p.uploadState == UploadStateOnQueue || p.remoteQueueRank > 0:
 		info.State = "queued"
 	case !p.helloAnswered:
 		info.State = "handshaking"
@@ -1790,23 +1845,57 @@ func (p *PeerConnection) AbortAllRequests() {
 	p.downloadQueue = nil
 }
 
+// hasStalledDownloadRequest is the counterpart of eMule's
+// CUpDownClient::CheckDownloadTimeout(): a block has been outstanding for
+// DOWNLOADTIMEOUT (100s) without completing. Note this is independent of
+// socket-level silence -- a peer may keep sending keepalives while never
+// delivering the requested block.
 func (p *PeerConnection) hasStalledDownloadRequest(now int64) bool {
 	if p.transfer == nil || p.transferringData || len(p.downloadQueue) == 0 {
 		return false
 	}
-	timeout := int64(p.session.settings.PeerConnectionTimeout) * 500
-	if timeout < Seconds(10) {
-		timeout = Seconds(10)
-	}
-	if p.MillisecondsSinceLastReceive() < timeout/2 {
-		return false
-	}
 	for _, pb := range p.downloadQueue {
-		if now-pb.CreateTime >= timeout {
+		if now-pb.CreateTime >= emuleStalledBlockTimeoutMS {
 			return true
 		}
 	}
 	return false
+}
+
+// handleStalledDownload follows eMule's CheckDownloadTimeout behaviour:
+// OP_CANCELTRANSFER + back to DS_ONQUEUE, i.e. ask again over the same TCP
+// connection. Closing here would discard the block reservations and force a
+// full Hello/Secure Ident/FileRequest/FileStatus/HashSet round trip, putting
+// us at the back of the remote upload queue again -- the reconnect loop the
+// user sees as "constantly connecting and disconnecting".
+func (p *PeerConnection) handleStalledDownload(now int64) {
+	debugPeerf("peer %s stalled %d block(s) > %dms, re-requesting on same connection",
+		p.endpoint.String(), len(p.downloadQueue), emuleStalledBlockTimeoutMS)
+	p.resendPendingRequests()
+	// Give the re-sent request a fresh window; otherwise every second tick
+	// would flood the peer with duplicate requests.
+	for i := range p.downloadQueue {
+		p.downloadQueue[i].CreateTime = now
+	}
+}
+
+func (p *PeerConnection) resendPendingRequests() {
+	if p.transfer == nil || len(p.downloadQueue) == 0 {
+		return
+	}
+	if p.transfer.Size() <= math.MaxUint32 {
+		req := &clientproto.RequestParts32{Hash: p.transfer.GetHash()}
+		for _, pb := range p.downloadQueue {
+			req.AppendRange(pb.Block.Range(p.transfer.Size()))
+		}
+		p.SendRequestParts32(req)
+		return
+	}
+	req := &clientproto.RequestParts64{Hash: p.transfer.GetHash()}
+	for _, pb := range p.downloadQueue {
+		req.AppendRange(pb.Block.Range(p.transfer.Size()))
+	}
+	p.SendRequestParts64(req)
 }
 
 func (p *PeerConnection) ReceiveCompressedData(header protocol.PacketHeader, offset, compressedLength int64, payloadSize int) {

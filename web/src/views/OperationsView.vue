@@ -95,11 +95,18 @@ function openTask(id: string): void {
       <header class="panel__head">
         <div>
           <h2>事件历史</h2>
-          <p>持久化事件与实时流合并展示，最多保留最近 200 条</p>
+          <p>找源、应答、握手、排队等 eMule 操作与任务事件统一展示</p>
         </div>
         <div class="toolbar">
+          <select v-model="events.groupFilter" class="select" aria-label="按事件分组筛选">
+            <option value="">全部分组</option>
+            <option value="ed2k">eMule 操作</option>
+            <option value="task">任务生命周期</option>
+            <option value="progress">传输进度</option>
+            <option value="system">系统事件</option>
+          </select>
           <select v-model="events.typeFilter" class="select" aria-label="按事件类型筛选">
-            <option value="">全部事件</option>
+            <option value="">全部类型</option>
             <option v-for="type in events.types" :key="type" :value="type">{{ type }}</option>
           </select>
           <button class="icon-btn" title="重新载入历史" @click="reloadHistory" :disabled="reloading">
@@ -108,7 +115,7 @@ function openTask(id: string): void {
         </div>
       </header>
       <div class="event-history">
-        <EventFeed :events="events.visible" :limit="200" @open-task="openTask" />
+        <EventFeed :events="events.visible" :limit="200" :group="events.groupFilter" @open-task="openTask" />
       </div>
       <p class="panel__foot">累计记录 {{ session.stats?.tasks ?? 0 }} 个任务 · {{ formatBytes(session.stats?.bytesDone ?? 0) }} 已下载</p>
     </section>

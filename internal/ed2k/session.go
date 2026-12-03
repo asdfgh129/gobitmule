@@ -19,6 +19,7 @@ import (
 
 type Session struct {
 	mu                     sync.Mutex
+	reaskMu                sync.Mutex
 	diskMu                 sync.Mutex
 	searchMu               sync.Mutex
 	transfers              map[protocol.Hash]*Transfer
@@ -108,6 +109,7 @@ func NewSession(st Settings) *Session {
 	session.serverUDP.SetServerKeyHandler(func(key uint32) {
 		session.SetServerUDPKey(key, 0)
 	})
+	session.initUDPReask()
 	session.initUploadQueue()
 	return session
 }

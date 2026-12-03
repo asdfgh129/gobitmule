@@ -244,6 +244,13 @@ func Run(ctx context.Context, opts Options) error {
 		janCancel()
 		<-janDone
 	}()
+	// Forward eMule protocol activity (source lookups, KAD/server answers,
+	// handshakes, queue positions, disconnects) into the durable event timeline.
+	// The observer is independent of the daemon log level, so a quiet info-level
+	// run still gives the Web console a complete operation history.
+	eventRelay := newED2KEventRelay(bus, st, log)
+	defer eventRelay.close()
+
 	guard := security.NewSSRFGuard(cfg.Security)
 	mgr := config.NewManager(cfg, nil)
 	// eD2k settings edited in the Web console are the only persisted PATCH
@@ -318,10 +325,13 @@ func Run(ctx context.Context, opts Options) error {
 		transports.Register(tgtransport.New(creds, cfg.Sources.Telegram.APIID,
 			cfg.Sources.Telegram.APIHash, cfg.Sources.Telegram.EffectiveTimeout()))
 	}
-	if cfg.ED2K.Enabled {
-		// WBS 16 / ADR-0030: forked goed2k eD2k Transport (opt-in). Claims only
-		// KindED2K resources; with Enabled=false dispatch is byte-identical and
-		// the resolved ed2k Resource still fails explicitly (fail-closed).
+	{
+		// WBS 16 / ADR-0030: forked goed2k eD2k Transport. Registered
+		// unconditionally: the transport registry is a startup snapshot, so
+		// gating registration on cfg.ED2K.Enabled made a runtime toggle leave
+		// recovered eD2k tasks with "no transport available" forever. The
+		// enabled flag is now consulted in open(), which is the dispatch point,
+		// and a disabled engine fails explicitly there (fail-closed).
 		downloader := ed2ktransport.NewGoed2kDownloader(ed2ktransport.Goed2kConfig{
 			ListenPort:  cfg.ED2K.TCPPort,
 			UDPPort:     cfg.ED2K.UDPPort,
@@ -339,6 +349,7 @@ func Run(ctx context.Context, opts Options) error {
 			// directory: they are internal bookkeeping (which pieces the engine
 			// already wrote) and must not show up beside the user's files.
 			StateDir: filepath.Join(filepath.Dir(dbPath), "ed2k-resume"),
+			Enabled:  func() bool { return mgr.Get().ED2K.Enabled },
 		})
 		// The Downloader is the reader seam; Transport implements core.Transport
 		// (Name/Supports/Probe/Run) and owns the scheduler chunk plan.

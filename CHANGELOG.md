@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > （首条为 2026-11-10 的覆盖率债清零）。标签 message 附本文件摘要。
 
 ### Added
+- **源列表显示可用源动态数（2026-12-02）**：任务详情「源列表」Tab 的计数改为
+  「可用（传输中/排队/待连接）/ 累计已知」，累计已知源只增不减，此前直接显示总数会长期
+  停在同一个数字，看起来像找不到源。状态摘要区分传输中/排队/待连接/已失效。
+- **任务详情改为分块点阵图并补全 eMule 操作事件（2026-12-02）**：「概览」的分块图不再是
+  横向进度条，而是硬盘检测风格方块点阵；引擎新增在途分块位图，绿色=已校验、橙色=正在
+  下载、灰色=未下载，悬停显示块序号、字节范围与合并块明细。「事件」Tab 默认折叠刷屏的
+  `task.progress`，通过 logx observer 把服务器的找源请求/应答、KAD find-sources、握手、
+  文件状态应答、排队、分块传输、断连等协议操作写成 `ed2k.activity` 持久化事件；运维页
+  可按 eMule 操作 / 任务生命周期 / 进度 / 系统分组筛选。「资源与文件」Tab 补充任务概要、
+  哈希/AICH、分块大小、完成与临时路径、链接内源、镜像和原始标识折叠区。
 - **任务详情显示本地 eD2k 分块位图（2026-12-02）**：点击任务 → 概览页现在有「文件分块」
   条形图，直观展示哪些块已校验、哪些待下载，并标注每块大小。根因是 eD2k 下载期间
   `bytesDone` 走内存 overlay 持续增长，但 scheduler 的 chunks 表要等整文件下载完才写，
@@ -27,6 +37,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HashFromHashSet` 复算分块根 MD4，避免 OpenSSL 3 禁用 MD4 与手动字节序猜测。
 
 ### Fixed
+- **eD2k 排队源新增 UDP reask（2026-12-03）**：对照 eMule `CUpDownClient::UDPReaskForDownload`
+  与 `CClientUDPSocket`，排队源在 TCP 连接关闭后可经 `OP_REASKFILEPING (0x90)` 维持远端队列
+  位置，对方回 `OP_REASKACK (0x91)` 更新 rank；rank 接近队首时立即可重连，不再每次都重走
+  Hello/Secure Ident/FileStatus/HashSet 并掉到队尾。新增 `protocol/client/reask.go`
+  编解码、`Peer.UDPPort/UDPVer/QueueRank/LastReask`、`ServerUDP.SendToPeer` 与 reask ACK
+  回调（与服务器 UDP 包严格分流，不污染搜索统计）、`Transfer.maybeUDPReask` 60 秒节流。
+  仅对 HelloAnswer 通告了客户端 UDP 端口且已排队的断开源发送；eMule 只在对方请求加密层时
+  才加密 peer UDP，本实现发送明文 ping，加密 ACK 暂不解析。测试覆盖编码、rank 解析、
+  状态闸门与 ACK 回写。
+- **修复 eD2k 任务恢复后的 core/引擎状态脱节（2026-12-03）**：两条独立故障链：
+  (1) transport 注册表是启动期快照，`ed2k.enabled` 运行期热更新不会重建注册表，恢复的
+  eD2k 任务因此在 dispatch 时报 `no transport available for resource kind "ed2k"` 并被标
+  Failed、清空实时进度（core 显示 0 字节无源，引擎实际仍在写盘）。现在 eD2k transport
+  无条件注册，`enabled` 改在 `open()` 时读取，运行期开关即时生效且关闭时仍 fail-closed。
+  (2) 事件中继对不带 hash 的 wire 日志按端点反查任务，两个 transfer 共用同一 peer 时会把
+  Budgie 的 4.1GB 偏移记到视频任务名下。端点匹配出现多个不同 hash 时现在返回空而不是取
+  第一个，宁可丢弃也不写错任务历史。调查同时排除了引擎层字节流串扰：transfer 按 hash
+  隔离、日志本身不带 hash，属归属问题而非写盘错误。
+- **按 eMule 源码校正连接空闲与分块停滞超时（2026-12-02）**：逐行对照本地 eMule 源码
+  `opcodes.h`（`CONNECTION_TIMEOUT=40s`、`DOWNLOADTIMEOUT=100s`）、`EMSocket.cpp`（初始超时
+  40s）、`DownloadClient.cpp::SetDownloadState()`（进入 `DS_DOWNLOADING` 时 `*4`=160s，
+  离开恢复 40s）、`CheckDownloadTimeout()`（100s 无完整 block 时发 CancelTransfer 并回
+  `DS_ONQUEUE`，**不断开 socket**）以及 `ListenSocket.cpp::CClientReqSocket::CheckTimeOut()`
+  （按接收沉默关闭）。此前我们把拨号用的 `PeerConnectionTimeout=5s` 当成接收空闲超时，
+  且以 10s 停滞直接 `Close(ConnectionTimeout)`：日志中同一源在 Secure Ident 完成后恰好
+  5s 断连、收到一个 block 后恰好 10s 断连，形成"连接—断开—重连"循环。现在接收超时固定
+  为 40s（握手/普通）/160s（有下载请求在途），排队仍为 180s；停滞阈值改为 100s 且只重发
+  在途分块请求、保留 TCP 连接，不再重新走 Hello/Secure Ident/FileStatus/HashSet 并掉到
+  上传队尾。`PeerConnectionTimeout` 只保留拨号边界语义。新增
+  `TestReceiveIdleTimeoutMatchesEMule`、`TestQueuedSourceWithoutTransferKeepsLongWindow`、
+  `TestStalledBlockRequestUsesEMuleWindow`。
+- **排队中的源被 5 秒超时反复断开（2026-12-02）**：`PeerConnectionTimeout`（5s）同时被
+  用作接收空闲超时，而 eMule 在 `OP_QUEUERANKING` 后可能数分钟不发数据直到 `OP_ACCEPTUPLOAD`；
+  排队源因此在约 5.2 秒后被本地 `ConnectionTimeout(code=15)` 断开，重连再排队，永远等不到
+  上传槽。新增 `receiveIdleTimeoutMS()`：`remoteQueueRank>0` 且未在传数据时放宽到 180 秒；
+  源状态正确显示 `queued`。实测新 daemon 的 code=15 断连从 47 次降到 0。
 - **前端单文件构建在符号链接工作区失败（2026-12-02）**：`web/vite.config.ts` 的
   `root` 用 `import.meta.url` 解析，node 沿符号链接把工作区解析到另一盘符（C: → F:），
   而 rollup 拒绝跨盘符的绝对 `fileName`。改为 `realpathSync(process.cwd())` 让 root 与

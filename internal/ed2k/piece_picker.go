@@ -245,6 +245,20 @@ func (p PiecePicker) GetDownloadingQueue() []DownloadingPiece {
 	return out
 }
 
+// DownloadingBitField mirrors pieceStatus into a protocol bitmap so the UI can
+// distinguish "requested from a peer" from both "verified" and "not started".
+// It is derived from the picker instead of the downloading queue because the
+// queue can briefly contain a part whose status changed during verification.
+func (p PiecePicker) DownloadingBitField() protocol.BitField {
+	bits := protocol.NewBitField(len(p.pieceStatus))
+	for i, state := range p.pieceStatus {
+		if state == PieceDownloading {
+			bits.SetBit(i)
+		}
+	}
+	return bits
+}
+
 func pieceAllowed(available *protocol.BitField, pieceIndex int) bool {
 	if available == nil || available.Len() == 0 {
 		return true

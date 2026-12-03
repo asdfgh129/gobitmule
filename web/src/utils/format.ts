@@ -1,4 +1,4 @@
-import type { EventType } from '@/types/api'
+import type { EventType, UDEvent } from '@/types/api'
 
 export function formatBytes(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '0 B'
@@ -167,8 +167,49 @@ export function eventLabel(type: EventType): string {
     'task.completed': '下载完成',
     'task.failed': '任务失败',
     'task.canceled': '任务取消',
+    'ed2k.activity': 'eMule 操作',
     'capability.changed': '能力变更',
     'config.changed': '配置更新',
   }
   return labels[type] ?? type
+}
+
+const ed2kOpLabels: Record<string, string> = {
+  'source.query': '查找源',
+  'source.answer': '源应答',
+  'source.assign': '源分配',
+  'source.callback': '服务器回调',
+  'kad.query': 'KAD 查询',
+  'kad.answer': 'KAD 应答',
+  'peer.handshake': '握手应答',
+  'peer.status': '文件状态',
+  'peer.queue': '远端排队',
+  'peer.transfer': '分块传输',
+  'peer.state': '连接状态',
+  'server.login': '服务器登录',
+  'server.state': '服务器状态',
+  'search.query': '服务器搜索',
+  'search.answer': '搜索应答',
+  'network': '网络映射',
+}
+
+export function eventOpLabel(op: string): string {
+  return ed2kOpLabels[op] || op || 'eMule 操作'
+}
+
+export function eventPhaseLabel(phase: string): string {
+  const labels: Record<string, string> = {
+    request: '请求', response: '应答', failed: '失败', skipped: '跳过',
+    dropped: '丢弃', disconnect: '断开', state: '状态',
+  }
+  return labels[phase] || phase || ''
+}
+
+/** Broad grouping used by the event toolbar; progress is its own group so it
+ * can be hidden without hiding the eMule operations users actually asked for. */
+export function eventGroup(event: UDEvent): 'ed2k' | 'progress' | 'task' | 'system' {
+  if (event.type === 'ed2k.activity') return 'ed2k'
+  if (event.type === 'task.progress') return 'progress'
+  if (event.type.startsWith('task.')) return 'task'
+  return 'system'
 }

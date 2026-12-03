@@ -12,6 +12,7 @@ import (
 
 	"github.com/asdfgh129/gobitmule/internal/ed2k/internal/logx"
 	"github.com/asdfgh129/gobitmule/internal/ed2k/protocol"
+	clientproto "github.com/asdfgh129/gobitmule/internal/ed2k/protocol/client"
 	serverproto "github.com/asdfgh129/gobitmule/internal/ed2k/protocol/server"
 )
 
@@ -54,6 +55,10 @@ type ServerUDP struct {
 	onServerKey      func(uint32)
 	pendingChallenge uint32
 	stats            UDPTrafficStats
+	// onReaskAck receives plaintext peer-to-peer OP_REASKACK/OP_QUEUEFULL.
+	// These share the server UDP port in eMule but are not server datagrams:
+	// the rank is keyed by the source address, not by the server key.
+	onReaskAck func(string, uint16)
 }
 
 func NewServerUDP() *ServerUDP {
@@ -90,6 +95,32 @@ func (u *ServerUDP) HasUDPKey() bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.baseKey != 0
+}
+
+// SetReaskAckHandler installs the callback for peer UDP reask answers. It may
+// be set after Start. The first argument is the sender's "ip:port" address.
+func (u *ServerUDP) SetReaskAckHandler(fn func(string, uint16)) {
+	u.mu.Lock()
+	u.onReaskAck = fn
+	u.mu.Unlock()
+}
+
+// SendToPeer sends a plaintext peer datagram. It deliberately does not apply
+// the server RC4 key: eMule keys peer UDP with the target user hash only when
+// that client requested the crypt layer, which our reask never negotiates.
+func (u *ServerUDP) SendToPeer(addr *net.UDPAddr, datagram []byte) bool {
+	u.mu.Lock()
+	conn := u.conn
+	u.mu.Unlock()
+	if conn == nil || addr == nil || len(datagram) == 0 {
+		return false
+	}
+	_, err := conn.WriteToUDP(datagram, addr)
+	if err != nil {
+		logx.Debug("server udp -> reask send failed", "to", addr.String(), "err", err.Error())
+		return false
+	}
+	return true
 }
 
 // SetServerKeyHandler installs the callback that receives a key learned from
@@ -191,6 +222,23 @@ func (u *ServerUDP) readLoop(conn *net.UDPConn,
 		datagram := append([]byte(nil), buf[:n]...)
 		if n >= 2 {
 			logx.Debug("server udp <- datagram", "bytes", n, "opcode", datagram[1], "from", addr.String(), "encrypted", datagram[0] != protocol.EdonkeyHeader)
+		}
+		// Peer reask answers arrive on the same UDP port as server answers but
+		// must never be fed through the server-key decryptor or opcode stats.
+		if len(datagram) >= 2 && datagram[0] == protocol.EdonkeyHeader &&
+			(datagram[1] == clientproto.OpReaskAck || clientproto.IsUDPQueueFull(datagram)) {
+			u.mu.Lock()
+			onAck := u.onReaskAck
+			u.mu.Unlock()
+			if onAck != nil {
+				rank, ok := clientproto.ParseUDPReaskAck(datagram)
+				if !ok {
+					rank = 0 // OP_QUEUEFULL means "queue closed", handled as rank 0
+				}
+				debugPeerf("server udp <- peer reask ack from=%s rank=%d", addr.String(), rank)
+				onAck(addr.String(), rank)
+			}
+			continue
 		}
 		// Read the key per datagram: OP_SERVERIDENT installs it after the
 		// socket is already running, so a startup snapshot would leave every

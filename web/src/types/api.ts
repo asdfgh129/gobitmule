@@ -124,6 +124,8 @@ export interface TaskDetail extends Task {
   eta: number
   connections: number
   bitfield: string
+  /** Parts currently requested from peers, separate from verified bitfield. */
+  activeBitfield?: string
   numPieces: number
   pieceLength: number
   followedBy?: string[]
@@ -188,6 +190,7 @@ export interface Capabilities {
 export type EventType =
   | 'task.created' | 'task.state' | 'task.progress' | 'task.chunk.failed'
   | 'task.completed' | 'task.failed' | 'task.canceled'
+  | 'ed2k.activity'
   | 'capability.changed' | 'config.changed'
 
 export interface UDEvent {

@@ -57,10 +57,20 @@ type Options struct {
 	LocalBitfield TaskLocalBitfieldProvider
 }
 
-// TaskLocalBitfieldProvider reports the engine's verified-piece bitmap as
-// (hex, total pieces, have count, piece size, ok).
+// LocalBitfieldSnapshot is the live piece state of one eD2k transfer. Hex and
+// ActiveHex use protocol.BitField's MSB-first encoding; ActiveHex marks parts
+// currently requested from peers and is a subset of the parts not yet in Hex.
+type LocalBitfieldSnapshot struct {
+	Hex         string
+	ActiveHex   string
+	Total       int
+	Have        int
+	PieceLength int64
+}
+
+// TaskLocalBitfieldProvider reports the engine's live piece bitmap.
 type TaskLocalBitfieldProvider interface {
-	TaskLocalBitfield(ctx context.Context, hash string) (string, int, int, int64, bool)
+	TaskLocalBitfield(ctx context.Context, hash string) (LocalBitfieldSnapshot, bool)
 }
 
 // TaskSourceProvider is implemented by the daemon's eD2k adapter.
@@ -469,14 +479,15 @@ func (s *Server) enrichLocalBitfield(ctx context.Context, d *core.TaskDetail) {
 	if hash == "" {
 		return
 	}
-	hexBits, total, have, pieceLen, ok := s.bitfield.TaskLocalBitfield(ctx, hash)
-	if !ok || total <= 0 {
+	bits, ok := s.bitfield.TaskLocalBitfield(ctx, hash)
+	if !ok || bits.Total <= 0 {
 		return
 	}
-	d.Bitfield = hexBits
-	d.NumPieces = total
-	d.PieceLength = pieceLen
-	d.ChunksVerified = have
+	d.Bitfield = bits.Hex
+	d.ActiveBitfield = bits.ActiveHex
+	d.NumPieces = bits.Total
+	d.PieceLength = bits.PieceLength
+	d.ChunksVerified = bits.Have
 }
 
 // enrichSources attaches the live eD2k peer list to a task detail. It is

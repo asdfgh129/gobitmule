@@ -6,16 +6,17 @@ import Drawer from '@/components/Drawer.vue'
 import StateBadge from '@/components/StateBadge.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import PieceMap from '@/components/PieceMap.vue'
+import PieceGrid from '@/components/PieceGrid.vue'
 import EventFeed from '@/components/EventFeed.vue'
 import Icon from '@/components/Icon.vue'
 import { useTasksStore } from '@/stores/tasks'
 import { useEventsStore } from '@/stores/events'
 import { useSessionStore } from '@/stores/session'
 import {
-  formatBytes, formatCountdown, formatEta, formatRatioPercent, formatRate, formatTime,
+  eventGroup, formatBytes, formatCountdown, formatEta, formatRatioPercent, formatRate, formatTime,
   sourceStateLabel, sourceStateRank, taskDisplayName,
 } from '@/utils/format'
-import type { InputKind, TaskSource, TaskState } from '@/types/api'
+import type { InputKind, TaskSource, TaskState, UDEvent } from '@/types/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -23,6 +24,7 @@ const tasks = useTasksStore()
 const events = useEventsStore()
 const session = useSessionStore()
 const detailTab = ref<'overview' | 'files' | 'sources' | 'events'>('overview')
+const taskEventGroup = ref('no-progress')
 const onlyConnected = ref(false)
 let sourceTimer: ReturnType<typeof setInterval> | null = null
 
@@ -50,6 +52,12 @@ const sourceSummary = computed(() => {
   }
   return summary
 })
+
+// "可用源"= 还有机会供数据的源（传输中/排队/待连接），不含已失效隔离的。
+// 累计已知源总数只增不减，用它当"源数量"会长期不变，看起来像找不到源。
+const availableSourceCount = computed(() =>
+  sourceSummary.value.active + sourceSummary.value.queued + sourceSummary.value.pending,
+)
 
 // eMule's client list is sorted by state by default; the header click keeps
 // that as the baseline and lets the user fall back to progress/speed/queue.
@@ -152,8 +160,107 @@ onMounted(() => {
   if (typeof id === 'string' && id) void tasks.open(id)
 })
 
-const taskEvents = () => events.items.filter((e) => e.taskId === tasks.detail?.id)
+const taskEvents = (): UDEvent[] => {
+  let list = events.items.filter((e) => e.taskId === tasks.detail?.id)
+  if (taskEventGroup.value === 'ed2k' || taskEventGroup.value === 'task') {
+    list = list.filter((e) => eventGroup(e) === taskEventGroup.value)
+  }
+  return list
+}
 const sidecars = () => Object.keys(session.health?.sidecars ?? {})
+
+const identity = computed<Record<string, unknown>>(
+  () => (tasks.detail?.resource?.identity ?? {}) as Record<string, unknown>,
+)
+const checksum = computed(() => tasks.detail?.resource?.checksum)
+
+function asText(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  if (Array.isArray(value)) return value.map((v) => asText(v)).filter(Boolean).join(', ')
+  return String(value)
+}
+
+function baseName(path: string): string {
+  const parts = path.split(/[\\/]/)
+  return parts[parts.length - 1] || path
+}
+
+function joinPath(dir: string, name: string): string {
+  if (!dir) return name
+  const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/'
+  return `${dir.replace(/[\\/]+$/, '')}${sep}${name.replace(/^[\\/]+/, '')}`
+}
+
+const ed2kHash = computed(() => {
+  const fromIdentity = asText(identity.value.ed2k_file_hash)
+  if (fromIdentity) return fromIdentity
+  const match = tasks.detail?.input?.match(/ed2k:\/\/\|file\|[^|]*\|[^|]*\|([0-9a-fA-F]{32})\|/)
+  return match?.[1] ?? ''
+})
+
+const ed2kSources = computed<string[]>(() => {
+  const value = identity.value.ed2k_sources
+  return Array.isArray(value) ? value.map(asText).filter(Boolean) : []
+})
+
+const selectedFiles = computed(() => (tasks.detail?.resource?.files ?? []).filter((f) => f.selected !== false))
+const totalSelectedBytes = computed(() => selectedFiles.value.reduce((sum, f) => sum + (f.size || 0), 0))
+
+const taskFileName = computed(() => {
+  const out = tasks.detail?.options.out
+  if (out) return baseName(out)
+  const file = selectedFiles.value[0]
+  if (file?.path) return baseName(file.path)
+  try {
+    return decodeURIComponent(new URL(tasks.detail?.input ?? '').pathname.split('/').pop() ?? '')
+  } catch {
+    return tasks.detail?.resource?.id ?? '—'
+  }
+})
+
+const finalPath = computed(() => {
+  const out = tasks.detail?.options.out
+  if (out) return out
+  const file = selectedFiles.value[0]
+  if (file?.path) return file.path
+  const cfg = session.config
+  const dir = tasks.detail?.options.dir || (tasks.detail?.inputKind === 'ed2k' ? cfg?.ed2k.outputDir : '') || cfg?.downloadDir
+  return joinPath(dir || '', taskFileName.value)
+})
+
+const tempPath = computed(() => {
+  const suffix = session.config?.tempSuffix || '.part'
+  return finalPath.value ? `${finalPath.value}${suffix}` : ''
+})
+
+const identityRows = computed(() => {
+  const d = tasks.detail
+  if (!d) return []
+  const rows: Array<{ label: string; value: string; mono?: boolean }> = [
+    { label: '资源类型', value: `${d.resource?.kind || '未解析'} · ${d.resource?.engine || '未知引擎'}` },
+    { label: '文件名', value: taskFileName.value },
+    { label: '任务总大小', value: formatBytes(d.bytesTotal), mono: true },
+    { label: '已选文件', value: `${selectedFiles.value.length} / ${d.resource?.files?.length || 0} · ${formatBytes(totalSelectedBytes.value)}`, mono: true },
+  ]
+  if (ed2kHash.value) rows.push({ label: 'eD2k 根哈希', value: ed2kHash.value, mono: true })
+  const aich = asText(identity.value.aich_root)
+  if (aich) rows.push({ label: 'AICH Root', value: aich, mono: true })
+  if (d.numPieces > 0) {
+    rows.push({
+      label: 'eD2k 分块',
+      value: `${d.numPieces} 块 · ${formatBytes(d.pieceLength)} / 块`,
+      mono: true,
+    })
+  }
+  if (checksum.value?.algo) {
+    rows.push({ label: '校验算法', value: checksum.value.algo, mono: true })
+    if (checksum.value.whole) rows.push({ label: '完整校验值', value: checksum.value.whole, mono: true })
+    if (checksum.value.pieces?.length) {
+      rows.push({ label: '分片校验值', value: `${checksum.value.pieces.length} 项`, mono: true })
+    }
+  }
+  return rows
+})
 </script>
 
 <template>
@@ -207,7 +314,7 @@ const sidecars = () => Object.keys(session.health?.sidecars ?? {})
         <button :class="{ active: detailTab === 'overview' }" @click="detailTab = 'overview'">概览</button>
         <button :class="{ active: detailTab === 'files' }" @click="detailTab = 'files'">资源与文件</button>
         <button :class="{ active: detailTab === 'sources' }" @click="detailTab = 'sources'">
-          源列表 <span class="count-pill">{{ tasks.detail.sources?.length || 0 }}</span>
+          源列表 <span class="count-pill">{{ availableSourceCount }}<span v-if="sourceSummary.unavailable" class="count-pill__muted">/{{ tasks.detail.sources?.length || 0 }}</span></span>
         </button>
         <button :class="{ active: detailTab === 'events' }" @click="detailTab = 'events'">事件</button>
       </div>
@@ -223,18 +330,18 @@ const sidecars = () => Object.keys(session.health?.sidecars ?? {})
         <div v-if="tasks.detail.bitfield && tasks.detail.numPieces" class="local-pieces">
           <div class="local-pieces__head">
             <span>文件分块</span>
-            <span class="mono muted">{{ tasks.detail.chunksVerified }} / {{ tasks.detail.numPieces }} 块已校验</span>
+            <span class="mono muted">{{ tasks.detail.numPieces }} 块 · 每块 {{ formatBytes(tasks.detail.pieceLength) }}</span>
           </div>
-          <PieceMap
-            :piece-map="tasks.detail.bitfield"
+          <PieceGrid
+            :have-hex="tasks.detail.bitfield"
+            :active-hex="tasks.detail.activeBitfield || ''"
             :pieces="tasks.detail.numPieces"
-            :progress-known="true"
-            :bins="120"
+            :piece-length="tasks.detail.pieceLength"
           />
           <div class="local-pieces__legend">
-            <span><i class="legend-swatch legend-swatch--have"></i>已下载</span>
-            <span><i class="legend-swatch legend-swatch--missing"></i>待下载</span>
-            <span class="mono muted">每块 {{ formatBytes(tasks.detail.pieceLength) }}</span>
+            <span><i class="legend-swatch legend-swatch--have"></i>已下载 / 已校验</span>
+            <span><i class="legend-swatch legend-swatch--active"></i>正在下载</span>
+            <span><i class="legend-swatch legend-swatch--missing"></i>未下载</span>
           </div>
         </div>
         <div class="kv-grid">
@@ -269,18 +376,57 @@ const sidecars = () => Object.keys(session.health?.sidecars ?? {})
       </div>
 
       <div v-else-if="detailTab === 'files'" class="detail-section">
+        <h3 class="subhead">任务概要</h3>
+        <div class="kv-grid kv-grid--tight">
+          <div v-for="row in identityRows" :key="row.label" class="kv" :class="{ 'kv--wide': row.value.length > 48 }">
+            <span>{{ row.label }}</span>
+            <strong :class="{ mono: row.mono }" :title="row.value">{{ row.value }}</strong>
+          </div>
+        </div>
+
+        <h3 class="subhead">本地路径</h3>
+        <div class="path-card">
+          <div class="path-row">
+            <span>完成文件</span>
+            <strong class="mono" :title="finalPath">{{ finalPath }}</strong>
+            <span class="chip chip--soft">目标</span>
+          </div>
+          <div class="path-row">
+            <span>临时文件</span>
+            <strong class="mono" :title="tempPath">{{ tempPath }}</strong>
+            <span class="chip chip--active">{{ session.config?.tempSuffix || '.part' }}</span>
+          </div>
+          <div class="path-row">
+            <span>下载目录</span>
+            <strong class="mono">{{ tasks.detail.options.dir || session.config?.downloadDir || '—' }}</strong>
+            <span class="chip chip--soft">全局</span>
+          </div>
+          <p class="path-card__hint">
+            临时文件与完成文件同目录，由全局 downloadDir + tempSuffix 决定；eD2k 任务优先使用 eMule 完成目录。
+          </p>
+        </div>
+
         <h3 class="subhead">输出文件</h3>
         <ul v-if="tasks.detail.resource?.files?.length" class="file-list">
           <li v-for="file in tasks.detail.resource.files" :key="file.index">
             <Icon name="file" :size="16" />
-            <span class="file-list__name">{{ file.path }}</span>
+            <span class="file-list__name" :title="file.path">{{ file.path }}</span>
             <span class="mono muted">{{ formatBytes(file.size) }}</span>
+            <span v-if="file.offset" class="mono muted">偏移 {{ formatBytes(file.offset) }}</span>
             <span class="chip chip--soft">{{ file.selected ? '已选' : '未选' }}</span>
           </li>
         </ul>
         <p v-else class="muted">解析完成后显示文件列表。</p>
 
-        <h3 class="subhead">镜像源</h3>
+        <h3 class="subhead">来源与镜像</h3>
+        <div class="source-line">
+          <span class="chip chip--active">已知源 {{ tasks.detail.sources?.length || 0 }}</span>
+          <span class="chip chip--soft">镜像 {{ tasks.detail.resource?.mirrors?.length || 0 }}</span>
+          <span v-if="ed2kSources.length" class="chip chip--soft">链接内源 {{ ed2kSources.length }}</span>
+        </div>
+        <ul v-if="ed2kSources.length" class="hint-list">
+          <li v-for="source in ed2kSources" :key="source" class="mono">{{ source }}</li>
+        </ul>
         <ul v-if="tasks.detail.resource?.mirrors?.length" class="file-list">
           <li v-for="(mirror, i) in tasks.detail.resource.mirrors" :key="i">
             <Icon name="link" :size="16" />
@@ -288,10 +434,14 @@ const sidecars = () => Object.keys(session.health?.sidecars ?? {})
             <span class="chip chip--soft">P{{ mirror.priority ?? 0 }}</span>
           </li>
         </ul>
-        <p v-else class="muted">无镜像信息。</p>
+        <p v-if="!ed2kSources.length && !tasks.detail.resource?.mirrors?.length" class="muted">
+          没有链接内源提示或镜像，下载源由服务器 / KAD 持续查找。
+        </p>
 
-        <h3 class="subhead">协议标识</h3>
-        <pre class="code-block">{{ JSON.stringify(tasks.detail.resource?.identity ?? {}, null, 2) }}</pre>
+        <details class="raw-identity">
+          <summary>原始协议标识</summary>
+          <pre class="code-block">{{ JSON.stringify(tasks.detail.resource?.identity ?? {}, null, 2) }}</pre>
+        </details>
         <p v-if="sidecars().length" class="hint-line">
           <Icon name="info" :size="14" /> 已探测 sidecar：{{ sidecars().join(', ') }}
         </p>
@@ -307,18 +457,19 @@ const sidecars = () => Object.keys(session.health?.sidecars ?? {})
           </div>
         </div>
         <div class="source-summary">
-          <span class="pill">共 {{ sourceSummary.total }} 个源</span>
+          <span class="pill">可用 {{ availableSourceCount }} · 已知 {{ sourceSummary.total }}</span>
           <span v-if="sourceSummary.active" class="pill pill--ok">传输中 {{ sourceSummary.active }}</span>
           <span v-if="sourceSummary.queued" class="pill pill--warn">排队中 {{ sourceSummary.queued }}</span>
           <span v-if="sourceSummary.pending" class="pill">待连接 {{ sourceSummary.pending }}</span>
-          <span v-if="sourceSummary.unavailable" class="pill pill--bad">不可用 {{ sourceSummary.unavailable }}</span>
+          <span v-if="sourceSummary.unavailable" class="pill pill--bad">已失效 {{ sourceSummary.unavailable }}</span>
           <label class="source-filter">
             <input v-model="onlyConnected" type="checkbox" />
             只看已连接
           </label>
         </div>
         <p class="muted source-hint">
-          每 3 秒刷新。「等待中」= 已排入下轮重连，「已失效」= 握手失败被隔离。
+          每 3 秒刷新。「可用」= 传输中/排队/待连接，不含已隔离的失效源；累计已知源只增不减，
+          失效源会随重试预算耗尽被清出。
         </p>
         <p v-if="!tasks.detail.sources?.length" class="muted">
           当前还没有已知源。服务器 / KAD 返回源后会立即出现在这里。
@@ -400,7 +551,21 @@ const sidecars = () => Object.keys(session.health?.sidecars ?? {})
       </div>
 
       <div v-else class="detail-section">
-        <EventFeed :events="taskEvents()" :limit="50" @open-task="openTask" />
+        <div class="event-filter">
+          <span class="muted">事件范围</span>
+          <select v-model="taskEventGroup" class="select" aria-label="筛选任务事件">
+            <option value="no-progress">操作与状态（隐藏进度）</option>
+            <option value="ed2k">仅 eMule 操作</option>
+            <option value="task">仅任务生命周期</option>
+            <option value="all">全部事件</option>
+          </select>
+        </div>
+        <EventFeed
+          :events="taskEvents()"
+          :limit="80"
+          :group="taskEventGroup === 'all' ? '' : taskEventGroup"
+          @open-task="openTask"
+        />
       </div>
     </Drawer>
   </div>

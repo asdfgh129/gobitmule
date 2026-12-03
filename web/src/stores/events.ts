@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { EventSocket, type SocketState } from '@/api/eventsocket'
 import { rpc } from '@/api/rpc'
+import { eventGroup } from '@/utils/format'
 import { useSessionStore } from './session'
 import { useTasksStore } from './tasks'
 import type { UDEvent } from '@/types/api'
@@ -11,12 +12,16 @@ const MAX_EVENTS = 200
 export const useEventsStore = defineStore('events', () => {
   const items = ref<UDEvent[]>([])
   const typeFilter = ref('')
+  const groupFilter = ref('')
   const socketState = ref<SocketState>('closed')
   const dropped = ref(0)
   let socket: EventSocket | null = null
 
   const visible = computed(() => {
-    const list = typeFilter.value ? items.value.filter((e) => e.type === typeFilter.value) : items.value
+    let list = typeFilter.value ? items.value.filter((e) => e.type === typeFilter.value) : items.value
+    if (groupFilter.value && groupFilter.value !== 'all') {
+      list = list.filter((e) => eventGroup(e) === groupFilter.value)
+    }
     return [...list].reverse()
   })
   const types = computed(() => [...new Set(items.value.map((e) => e.type))].sort())
@@ -59,5 +64,8 @@ export const useEventsStore = defineStore('events', () => {
     socket = null
   }
 
-  return { items, visible, types, typeFilter, socketState, dropped, accept, loadHistory, start, stop }
+  return {
+    items, visible, types, typeFilter, groupFilter,
+    socketState, dropped, accept, loadHistory, start, stop,
+  }
 })

@@ -17,8 +17,12 @@ const (
 	EventTaskCompleted   EventType = "task.completed"
 	EventTaskFailed      EventType = "task.failed"
 	EventTaskCanceled    EventType = "task.canceled"
-	EventCapability      EventType = "capability.changed"
-	EventConfigChanged   EventType = "config.changed"
+	// EventED2KActivity is a redacted eMule operation (source lookup, KAD /
+	// server answer, peer handshake, queue position, ...). Payload.op carries
+	// the machine-readable sub-kind so the UI can group without new event types.
+	EventED2KActivity  EventType = "ed2k.activity"
+	EventCapability    EventType = "capability.changed"
+	EventConfigChanged EventType = "config.changed"
 )
 
 // Event is the unit broadcast to WebSocket clients, the events table and logs.

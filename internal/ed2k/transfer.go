@@ -438,6 +438,7 @@ func (t *Transfer) GetStatus() TransferStatus {
 		TotalWanted:       t.size,
 		ETA:               InvalidETA,
 		Pieces:            protocol.NewBitField(t.picker.NumPieces()),
+		ActivePieces:      t.picker.DownloadingBitField(),
 		NumPieces:         t.picker.NumHave(),
 		State:             state,
 	}
@@ -735,6 +736,9 @@ func (t *Transfer) publishWhenShareable() {
 
 func (t *Transfer) SecondTick(accumulator *Statistics, tickIntervalMS int64) {
 	t.publishWhenShareable()
+	// eMule keeps disconnected, queued sources alive with UDP reasks so their
+	// queue position survives an idle TCP close.
+	t.maybeUDPReask(CurrentTime())
 	if t.NeedMoreSources() {
 		now := CurrentTime()
 		activeConnections := t.ActiveConnections()

@@ -163,6 +163,11 @@ type Goed2kConfig struct {
 	// the only thing that survives a restart; ud keeps owning task state and
 	// chunk accounting. Empty disables resume (every run starts from byte 0).
 	StateDir string
+	// Enabled is consulted at open time, not at registry construction. The
+	// daemon registers this transport unconditionally so a runtime
+	// ed2k.enabled toggle cannot leave recovered tasks with no transport;
+	// nil means enabled (offline tests rely on that default).
+	Enabled func() bool
 }
 
 // Goed2kDownloader implements Downloader by driving the forked goed2k engine.
@@ -343,6 +348,9 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 	report func(done int64), upload func(uploaded int64)) (io.ReadSeekCloser, int64, error) {
 	if d == nil || d.factory == nil {
 		return nil, 0, core.Err(core.E_CAPABILITY_UNAVAILABLE, "goed2k engine factory is not configured")
+	}
+	if d.cfg.Enabled != nil && !d.cfg.Enabled() {
+		return nil, 0, core.Err(core.E_CAPABILITY_UNAVAILABLE, "eD2k is disabled in settings")
 	}
 	if d.cfg.OutputDir == "" {
 		return nil, 0, core.Err(core.E_CAPABILITY_UNAVAILABLE, "goed2k output directory is not configured")

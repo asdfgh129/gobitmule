@@ -21,6 +21,16 @@ type Peer struct {
 	// eMule basic obfuscation before Connect. Invalid means unknown, in
 	// which case the connection stays in plaintext.
 	UserHash protocol.Hash
+	// UDPPort/UDPVer come from the peer's HelloAnswer (CT_EMULE_UDPPORTS low
+	// 16 bits and CT_EMULE_MISCOPTIONS1). They let us keep a queued source's
+	// position warm with OP_REASKFILEPING after its TCP connection closes,
+	// the way eMule's CUpDownClient::UDPReaskForDownload does.
+	UDPPort uint16
+	UDPVer  uint8
+	// QueueRank is the last rank learned from TCP QueueRanking or a UDP ACK.
+	// It survives connection close, unlike PeerConnection.remoteQueueRank.
+	QueueRank uint16
+	LastReask int64
 }
 
 func NewPeer(ep protocol.Endpoint) Peer {

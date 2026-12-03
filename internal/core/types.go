@@ -306,10 +306,13 @@ type TaskSource struct {
 // L1 aria2 facade (ADR-0019) are present but empty in P0.
 type TaskDetail struct {
 	Task
-	Speed          int64    `json:"speed"`
-	ETA            int64    `json:"eta"`
-	Connections    int      `json:"connections"`
-	Bitfield       string   `json:"bitfield"`
+	Speed       int64  `json:"speed"`
+	ETA         int64  `json:"eta"`
+	Connections int    `json:"connections"`
+	Bitfield    string `json:"bitfield"`
+	// ActiveBitfield marks eD2k parts currently requested from peers. It is
+	// separate from Bitfield (verified parts) so the UI can paint three states.
+	ActiveBitfield string   `json:"activeBitfield,omitempty"`
 	NumPieces      int      `json:"numPieces"`
 	PieceLength    int64    `json:"pieceLength"`
 	FollowedBy     []string `json:"followedBy"`
