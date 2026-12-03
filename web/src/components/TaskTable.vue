@@ -3,7 +3,7 @@ import StateBadge from './StateBadge.vue'
 import ProgressBar from './ProgressBar.vue'
 import EmptyState from './EmptyState.vue'
 import Icon from './Icon.vue'
-import { taskDisplayName, formatBytes, shortId } from '@/utils/format'
+import { taskDisplayName, formatBytes, formatRate, shortId } from '@/utils/format'
 import type { Task } from '@/types/api'
 
 withDefaults(defineProps<{
@@ -36,6 +36,9 @@ const emit = defineEmits<{
           <th v-if="!compact">类型</th>
           <th>状态</th>
           <th style="min-width: 150px">进度</th>
+          <th v-if="!compact">下载速度</th>
+          <th v-if="!compact">上传速度</th>
+          <th v-if="!compact">用户</th>
           <th v-if="!compact">大小</th>
           <th class="task-table__actions-head">操作</th>
         </tr>
@@ -56,6 +59,12 @@ const emit = defineEmits<{
           <td v-if="!compact"><span class="chip chip--soft">{{ task.inputKind }}</span></td>
           <td><StateBadge :state="task.state" /></td>
           <td><ProgressBar :done="task.bytesDone" :total="task.bytesTotal" compact /></td>
+          <td v-if="!compact" class="mono rate-cell">{{ formatRate(task.downloadRate || 0) }}</td>
+          <td v-if="!compact" class="mono rate-cell">{{ formatRate(task.uploadRate || 0) }}</td>
+          <td v-if="!compact" class="mono users-cell" :title="`下载 ${task.downloadUsers || 0} · 上传 ${task.uploadUsers || 0}`">
+            <span :class="{ 'users-cell--active': (task.downloadUsers || 0) > 0 }">↓{{ task.downloadUsers || 0 }}</span>
+            <span :class="{ 'users-cell--active': (task.uploadUsers || 0) > 0 }">↑{{ task.uploadUsers || 0 }}</span>
+          </td>
           <td v-if="!compact" class="mono">{{ formatBytes(task.bytesTotal) }}</td>
           <td class="task-table__actions" @click.stop>
             <button

@@ -406,7 +406,7 @@ func Run(ctx context.Context, opts Options) error {
 	srv := api.New(api.Options{
 		Control: sch, Config: mgr, Credentials: creds, Bus: bus, Logger: log,
 		EventHistory: st.Events, Search: search, Network: network, Sources: adapter,
-		LocalBitfield: adapter,
+		LocalBitfield: adapter, Runtime: adapter,
 		// Fail closed: any non-loopback listener requires a Bearer token.
 		// config.Validate already rejects the token-less case at startup.
 		AuthToken: cfg.RemoteToken, RequireAuth: !loopback,

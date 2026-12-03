@@ -248,6 +248,9 @@ h1, h2, h3, p { margin: 0; }
 .task-table tbody tr:last-child td { border-bottom: 0; }
 .task-name { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .task-id { font-family: ui-monospace, monospace; font-size: 11px; color: #a0a7b6; margin-top: 3px; }
+.rate-cell { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+.users-cell { display: flex; gap: 8px; white-space: nowrap; color: var(--muted); }
+.users-cell--active { color: #047857; font-weight: 700; }
 .task-table__actions-head { text-align: right !important; }
 .task-table__actions { text-align: right; white-space: nowrap; }
 .task-table__actions .icon-btn { width: 28px; height: 28px; margin-left: 4px; }

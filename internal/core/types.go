@@ -300,6 +300,12 @@ type TaskSource struct {
 	// which parts a source actually has.
 	PieceMap string `json:"pieceMap,omitempty"`
 	Pieces   int    `json:"pieces,omitempty"`
+	// LocalUploadState is our side of this connection: uploading, queued or
+	// connecting. It is what the Web console's upload tab filters on; State
+	// above describes the peer's side (whether it is sending us parts).
+	LocalUploadState string `json:"uploadState,omitempty"`
+	// UploadedBytes is the payload already sent to this client this session.
+	UploadedBytes int64 `json:"uploadedBytes,omitempty"`
 }
 
 // TaskDetail is the GET /tasks/{id} payload. Fields reserved for the optional
@@ -324,6 +330,10 @@ type TaskDetail struct {
 	// Sources is populated by the API layer for eD2k tasks from the live
 	// engine; it stays nil for other engines and when no engine is running.
 	Sources []TaskSource `json:"sources,omitempty"`
+	// Uploaders is the subset of Sources that is in our local upload queue.
+	// eMule shows this as a separate "upload clients" list; the console uses
+	// the same TaskSource shape so one table component can render both.
+	Uploaders []TaskSource `json:"uploaders,omitempty"`
 }
 
 // Scope identifies who consumes a Limiter budget.

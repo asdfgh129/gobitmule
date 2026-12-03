@@ -55,6 +55,25 @@ type Options struct {
 	// LocalBitfield optionally replaces the chunk-derived bitmap with the
 	// engine's live piece bitmap (eD2k downloads hold pieces in the engine).
 	LocalBitfield TaskLocalBitfieldProvider
+	// Runtime supplies live rates and peer counts to the task list. Nil keeps
+	// the rate columns empty instead of showing fabricated zeros for engines
+	// that cannot report them.
+	Runtime TaskRuntimeProvider
+}
+
+// TaskRuntimeSnapshot is the transport's live view of one transfer. Rates are
+// bytes/s; user counts include only peers actually moving data or queued on
+// our upload queue, matching the eMule client list.
+type TaskRuntimeSnapshot struct {
+	DownloadRate  int64
+	UploadRate    int64
+	DownloadUsers int
+	UploadUsers   int
+}
+
+// TaskRuntimeProvider is implemented by the daemon's eD2k adapter.
+type TaskRuntimeProvider interface {
+	TaskRuntime(ctx context.Context, hash string) (TaskRuntimeSnapshot, bool)
 }
 
 // LocalBitfieldSnapshot is the live piece state of one eD2k transfer. Hex and
@@ -95,6 +114,7 @@ type Server struct {
 	network      ED2KNetworkProvider
 	sources      TaskSourceProvider
 	bitfield     TaskLocalBitfieldProvider
+	runtime      TaskRuntimeProvider
 	// rpc is the optional L1 aria2 facade (ADR-0031). Nil when disabled, in
 	// which case /jsonrpc is not registered and returns 404.
 	rpc *rpcFacade
@@ -444,6 +464,9 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	for _, task := range tasks {
+		s.enrichRuntime(r.Context(), task)
+	}
 	next := ""
 	if len(tasks) > 0 {
 		next = string(tasks[len(tasks)-1].ID)
@@ -459,7 +482,34 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.enrichSources(r.Context(), d)
 	s.enrichLocalBitfield(r.Context(), d)
+	s.enrichRuntime(r.Context(), &d.Task)
 	writeJSON(w, http.StatusOK, d)
+}
+
+// enrichRuntime fills the live speed and peer-count columns. It is best-effort
+// and never persists to core.Task, so a stopped engine leaves the fields unset.
+func (s *Server) enrichRuntime(ctx context.Context, t *core.Task) {
+	if s == nil || s.runtime == nil || t == nil {
+		return
+	}
+	hash := ""
+	if t.Resource != nil {
+		hash = strings.TrimSpace(t.Resource.Identity.ED2KFileHash)
+	}
+	if hash == "" {
+		hash = ed2kHashFromInput(t.Input)
+	}
+	if hash == "" {
+		return
+	}
+	rt, ok := s.runtime.TaskRuntime(ctx, hash)
+	if !ok {
+		return
+	}
+	t.DownloadRate = rt.DownloadRate
+	t.UploadRate = rt.UploadRate
+	t.DownloadUsers = rt.DownloadUsers
+	t.UploadUsers = rt.UploadUsers
 }
 
 // enrichLocalBitfield replaces the chunk-table bitmap with the eD2k engine's
@@ -512,6 +562,11 @@ func (s *Server) enrichSources(ctx context.Context, d *core.TaskDetail) {
 		return
 	}
 	d.Sources = sources
+	for _, src := range sources {
+		if src.LocalUploadState != "" {
+			d.Uploaders = append(d.Uploaders, src)
+		}
+	}
 }
 
 // ed2kHashFromInput reads the MD4 hash out of an ed2k://|file|... link. The

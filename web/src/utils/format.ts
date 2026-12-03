@@ -66,7 +66,7 @@ export function taskDisplayName(task: {
 }): string {
   const resolved = task.resource?.files?.[0]?.path
   if (resolved) {
-    const name = baseName(resolved)
+    const name = safeDecode(baseName(resolved))
     if (name) return name
   }
   const input = (task.input ?? '').trim()

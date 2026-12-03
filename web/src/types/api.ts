@@ -81,6 +81,11 @@ export interface Task {
   bytesDone: number
   bytesTotal: number
   bytesUploaded: number
+  /** Live transport rates and peer counts; absent when the engine is offline. */
+  downloadRate?: number
+  uploadRate?: number
+  downloadUsers?: number
+  uploadUsers?: number
   createdAt: number
   updatedAt: number
   completedAt?: number
@@ -109,6 +114,10 @@ export interface TaskSource {
   pieceMap?: string
   /** Number of parts the bitmap describes (0 for the complete-file case above). */
   pieces?: number
+  /** Our side of the connection: uploading / queued / connecting. */
+  uploadState?: string
+  /** Payload bytes already sent to this client this session. */
+  uploadedBytes?: number
   downloadSpeed: number
   uploadSpeed: number
   failCount: number
@@ -135,6 +144,8 @@ export interface TaskDetail extends Task {
   selectedFiles?: number[]
   chunksVerified: number
   sources?: TaskSource[]
+  /** Clients currently in our local upload queue (subset of sources). */
+  uploaders?: TaskSource[]
 }
 
 export interface TaskList {

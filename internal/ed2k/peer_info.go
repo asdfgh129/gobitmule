@@ -51,6 +51,13 @@ type PeerInfo struct {
 	// hiding every source that is not downloading right now.
 	RetryIn     int64
 	DeadStrikes int
+	// LocalUploadState is our side of the connection: eMule's upload client
+	// list distinguishes clients we are uploading to from clients we are
+	// queueing, which is different from RemoteQueueRank (their queue for us).
+	// Empty means this peer is not in our upload queue at all.
+	LocalUploadState string
+	// UploadedBytes is the payload already sent to this client this session.
+	UploadedBytes int64
 }
 
 // sourceStateRank orders sources the way an eMule client list reads: the ones

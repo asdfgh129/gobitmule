@@ -471,6 +471,43 @@ func (a *ed2kSearchAdapter) TaskLocalBitfield(ctx context.Context, hash string) 
 	return api.LocalBitfieldSnapshot{}, false
 }
 
+// TaskRuntime exposes an eD2k transfer's live rates and peer counts to the
+// task list. These are deliberately not stored on core.Task: a daemon restart
+// leaves no peers, and the store would otherwise persist stale speeds.
+func (a *ed2kSearchAdapter) TaskRuntime(ctx context.Context, hash string) (api.TaskRuntimeSnapshot, bool) {
+	if err := ctx.Err(); err != nil {
+		return api.TaskRuntimeSnapshot{}, false
+	}
+	found := false
+	out := api.TaskRuntimeSnapshot{}
+	for _, snap := range goed2k.ActiveTransferSnapshots() {
+		if !strings.EqualFold(snap.Hash.String(), hash) {
+			continue
+		}
+		found = true
+	}
+	for _, snap := range goed2k.ActivePeerStatuses() {
+		if !strings.EqualFold(snap.TransferHash.String(), hash) {
+			continue
+		}
+		p := snap.Peer
+		// Count real traffic, not merely connected sockets: eMule's list
+		// separates "connected" from "uploading/downloading".
+		// Sum per-peer rates rather than TransferStatus.DownloadRate: the
+		// transfer aggregate is refreshed on the engine tick and can read 0
+		// for seconds while individual sockets are plainly moving bytes.
+		out.DownloadRate += int64(p.DownloadSpeed)
+		out.UploadRate += int64(p.UploadSpeed)
+		if p.DownloadSpeed > 0 {
+			out.DownloadUsers++
+		}
+		if p.LocalUploadState != "" || p.UploadSpeed > 0 {
+			out.UploadUsers++
+		}
+	}
+	return out, found
+}
+
 // TaskSources exposes the live peer list of eD2k download tasks. It reads the
 // registered per-task engines (not the search client), so the Web console can
 // show eMule-style source state/queue/speed columns while a task is running.
@@ -512,6 +549,9 @@ func (a *ed2kSearchAdapter) TaskSources(ctx context.Context, hash string) ([]cor
 			FileName:      snap.FileName,
 			RetryIn:       p.RetryIn,
 			DeadStrikes:   p.DeadStrikes,
+			// Our side of the same connection; powers the upload tab.
+			LocalUploadState: p.LocalUploadState,
+			UploadedBytes:    p.UploadedBytes,
 		})
 	}
 	return out, nil

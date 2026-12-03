@@ -18,17 +18,23 @@ const (
 
 // Task is the single record of truth for a download; every source produces one.
 type Task struct {
-	ID            TaskID      `json:"id"`
-	State         TaskState   `json:"state"`
-	Input         string      `json:"input"`
-	InputKind     InputKind   `json:"inputKind"`
-	ResourceID    string      `json:"resourceId,omitempty"`
-	Priority      int         `json:"priority"`
-	ErrorKind     string      `json:"errorKind,omitempty"`
-	ErrorMessage  string      `json:"errorMessage,omitempty"`
-	BytesDone     int64       `json:"bytesDone"`
-	BytesTotal    int64       `json:"bytesTotal"`
-	BytesUploaded int64       `json:"bytesUploaded"`
+	ID            TaskID    `json:"id"`
+	State         TaskState `json:"state"`
+	Input         string    `json:"input"`
+	InputKind     InputKind `json:"inputKind"`
+	ResourceID    string    `json:"resourceId,omitempty"`
+	Priority      int       `json:"priority"`
+	ErrorKind     string    `json:"errorKind,omitempty"`
+	ErrorMessage  string    `json:"errorMessage,omitempty"`
+	BytesDone     int64     `json:"bytesDone"`
+	BytesTotal    int64     `json:"bytesTotal"`
+	BytesUploaded int64     `json:"bytesUploaded"`
+	// Live rates and peer counts are populated at the API boundary from the
+	// transport. They are not persisted: a restarted daemon has no peers yet.
+	DownloadRate  int64       `json:"downloadRate,omitempty"`
+	UploadRate    int64       `json:"uploadRate,omitempty"`
+	DownloadUsers int         `json:"downloadUsers,omitempty"`
+	UploadUsers   int         `json:"uploadUsers,omitempty"`
 	CreatedAt     int64       `json:"createdAt"`
 	UpdatedAt     int64       `json:"updatedAt"`
 	CompletedAt   *int64      `json:"completedAt,omitempty"`

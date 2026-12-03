@@ -23,10 +23,11 @@ const router = useRouter()
 const tasks = useTasksStore()
 const events = useEventsStore()
 const session = useSessionStore()
-const detailTab = ref<'overview' | 'files' | 'sources' | 'events'>('overview')
+const detailTab = ref<'overview' | 'files' | 'sources' | 'uploads' | 'events'>('overview')
 const taskEventGroup = ref('no-progress')
 const onlyConnected = ref(false)
 let sourceTimer: ReturnType<typeof setInterval> | null = null
+let listTimer: ReturnType<typeof setInterval> | null = null
 
 function sourceChip(state: string): string {
   if (state === 'downloading') return 'chip--success'
@@ -105,7 +106,8 @@ function setSourceSort(key: 'state' | 'progress' | 'speed' | 'queue'): void {
 // queue ranks), which the old 560px drawer clipped into a horizontal scroller.
 // Widen only for that tab so the reading width of the other tabs stays intact.
 const drawerWidth = computed(() =>
-  detailTab.value === 'sources' ? 'min(1180px, 96vw)' : 'min(660px, 94vw)')
+  detailTab.value === 'sources' || detailTab.value === 'uploads'
+    ? 'min(1180px, 96vw)' : 'min(660px, 94vw)')
 
 function sortIndicator(key: 'state' | 'progress' | 'speed' | 'queue'): string {
   if (sourceSort.value !== key) return ''
@@ -117,6 +119,13 @@ const sourceTagLabels: Record<string, string> = {
 }
 function sourceTagLabel(tag: string): string {
   return sourceTagLabels[tag] || tag
+}
+
+const uploadStateLabels: Record<string, string> = {
+  uploading: '正在上传', queued: '排队中', connecting: '连接中',
+}
+function uploadStateLabel(state: string): string {
+  return uploadStateLabels[state] || state || '未知'
 }
 
 const states: Array<TaskState | ''> = [
@@ -146,18 +155,26 @@ watch(() => tasks.filter.kind, () => void tasks.fetchList())
 // while the source tab is visible so speeds and queue ranks stay fresh.
 watch(detailTab, (tab) => {
   if (sourceTimer) { clearInterval(sourceTimer); sourceTimer = null }
-  if (tab === 'sources' && tasks.selectedId) {
+  if ((tab === 'sources' || tab === 'uploads') && tasks.selectedId) {
     void tasks.refreshDetail()
     sourceTimer = setInterval(() => {
       if (!document.hidden && tasks.selectedId) void tasks.refreshDetail()
     }, 3000)
   }
 })
-onUnmounted(() => { if (sourceTimer) clearInterval(sourceTimer) })
+onUnmounted(() => {
+  if (sourceTimer) clearInterval(sourceTimer)
+  if (listTimer) clearInterval(listTimer)
+})
 
 onMounted(() => {
   const id = route.query.task
   if (typeof id === 'string' && id) void tasks.open(id)
+  // Live rates are not event-driven; refresh the list on the same 3s cadence
+  // as the source table so the speed and user columns stay current.
+  listTimer = setInterval(() => {
+    if (!document.hidden) void tasks.fetchList()
+  }, 3000)
 })
 
 const taskEvents = (): UDEvent[] => {
@@ -185,6 +202,16 @@ function baseName(path: string): string {
   return parts[parts.length - 1] || path
 }
 
+// ed2k:// names are URL-escaped in the wire resource. The engine writes the
+// decoded file to disk; the console must show the same readable name.
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 function joinPath(dir: string, name: string): string {
   if (!dir) return name
   const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/'
@@ -208,9 +235,9 @@ const totalSelectedBytes = computed(() => selectedFiles.value.reduce((sum, f) =>
 
 const taskFileName = computed(() => {
   const out = tasks.detail?.options.out
-  if (out) return baseName(out)
+  if (out) return safeDecode(baseName(out))
   const file = selectedFiles.value[0]
-  if (file?.path) return baseName(file.path)
+  if (file?.path) return safeDecode(baseName(file.path))
   try {
     return decodeURIComponent(new URL(tasks.detail?.input ?? '').pathname.split('/').pop() ?? '')
   } catch {
@@ -316,6 +343,9 @@ const identityRows = computed(() => {
         <button :class="{ active: detailTab === 'sources' }" @click="detailTab = 'sources'">
           源列表 <span class="count-pill">{{ availableSourceCount }}<span v-if="sourceSummary.unavailable" class="count-pill__muted">/{{ tasks.detail.sources?.length || 0 }}</span></span>
         </button>
+        <button :class="{ active: detailTab === 'uploads' }" @click="detailTab = 'uploads'">
+          上传 <span class="count-pill">{{ tasks.detail.uploaders?.length || 0 }}</span>
+        </button>
         <button :class="{ active: detailTab === 'events' }" @click="detailTab = 'events'">事件</button>
       </div>
 
@@ -345,9 +375,11 @@ const identityRows = computed(() => {
           </div>
         </div>
         <div class="kv-grid">
-          <div class="kv"><span>实时速度</span><strong>{{ formatRate(tasks.detail.speed) }}</strong></div>
+          <div class="kv"><span>下载速度</span><strong>{{ formatRate(tasks.detail.speed) }}</strong></div>
+          <div class="kv"><span>上传速度</span><strong>{{ formatRate(tasks.detail.uploadRate || 0) }}</strong></div>
           <div class="kv"><span>预计剩余</span><strong>{{ formatEta(tasks.detail.eta) }}</strong></div>
           <div class="kv"><span>连接数</span><strong>{{ tasks.detail.connections }}</strong></div>
+          <div class="kv"><span>上传 / 下载用户</span><strong>{{ tasks.detail.uploadUsers || 0 }} / {{ tasks.detail.downloadUsers || 0 }}</strong></div>
           <div class="kv"><span>已校验分片</span><strong>{{ tasks.detail.chunksVerified }}</strong></div>
           <div class="kv"><span>创建时间</span><strong>{{ formatTime(tasks.detail.createdAt) }}</strong></div>
           <div class="kv"><span>后处理</span><strong>{{ tasks.detail.options.postProcess || 'none' }}</strong></div>
@@ -410,7 +442,7 @@ const identityRows = computed(() => {
         <ul v-if="tasks.detail.resource?.files?.length" class="file-list">
           <li v-for="file in tasks.detail.resource.files" :key="file.index">
             <Icon name="file" :size="16" />
-            <span class="file-list__name" :title="file.path">{{ file.path }}</span>
+            <span class="file-list__name" :title="safeDecode(file.path)">{{ safeDecode(file.path) }}</span>
             <span class="mono muted">{{ formatBytes(file.size) }}</span>
             <span v-if="file.offset" class="mono muted">偏移 {{ formatBytes(file.offset) }}</span>
             <span class="chip chip--soft">{{ file.selected ? '已选' : '未选' }}</span>
@@ -543,6 +575,61 @@ const identityRows = computed(() => {
                 <td>
                   <span v-if="source.failCount" class="muted-cell">{{ source.failCount }}</span>
                   <span v-else class="muted-cell">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div v-else-if="detailTab === 'uploads'" class="detail-section">
+        <div class="source-summary">
+          <span class="pill">上传客户端 {{ tasks.detail.uploaders?.length || 0 }}</span>
+          <span class="pill pill--ok">上传速度 {{ formatRate(tasks.detail.uploadRate || 0) }}</span>
+          <span class="pill">已上传 {{ formatBytes(tasks.detail.bytesUploaded) }}</span>
+        </div>
+        <p class="muted source-hint">
+          每 3 秒刷新。这里显示本地上传队列中的客户端：对方请求本任务文件后进入排队或上传状态，
+          「本地队列」是对方在我们这里的名次，与源列表中的「远端队列」方向相反。
+        </p>
+        <p v-if="!tasks.detail.uploaders?.length" class="muted">
+          当前没有客户端从我们这里下载该文件。有客户端请求后会自动出现在这里。
+        </p>
+        <div v-else class="task-table__wrap source-table__wrap">
+          <table class="task-table ed-table source-table">
+            <thead>
+              <tr>
+                <th>客户端</th>
+                <th>端点</th>
+                <th>状态</th>
+                <th>本地队列</th>
+                <th>上传速度</th>
+                <th>已上传</th>
+                <th>来源</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(client, i) in tasks.detail.uploaders" :key="`${client.endpoint}-${i}`">
+                <td>
+                  {{ client.client || '未知客户端' }}
+                  <span v-if="client.version" class="muted-cell">{{ client.version }}</span>
+                </td>
+                <td class="mono">{{ client.endpoint }}</td>
+                <td>
+                  <span class="chip" :class="client.uploadState === 'uploading' ? 'chip--active' : 'chip--soft'">
+                    {{ uploadStateLabel(client.uploadState || '') }}
+                  </span>
+                </td>
+                <td class="mono">{{ client.queueRank || '—' }}</td>
+                <td class="mono source-speed">
+                  <span :class="{ 'source-speed--active': client.uploadSpeed > 0 }">
+                    {{ formatRate(client.uploadSpeed) }}
+                  </span>
+                </td>
+                <td class="mono">{{ formatBytes(client.uploadedBytes || 0) }}</td>
+                <td>
+                  <span v-for="tag in client.sources" :key="tag" class="chip chip--soft">{{ sourceTagLabel(tag) }}</span>
+                  <span v-if="!client.sources?.length" class="muted-cell">—</span>
                 </td>
               </tr>
             </tbody>

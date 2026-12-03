@@ -1702,6 +1702,15 @@ func (p *PeerConnection) GetInfo() PeerInfo {
 	info.Verified = p.SecIdentVerified()
 	info.QueueRank = int(p.uploadQueueRank)
 	info.RemoteQueueRank = int(p.remoteQueueRank)
+	info.UploadedBytes = stats.TotalPayloadUpload()
+	switch p.uploadState {
+	case UploadStateUploading:
+		info.LocalUploadState = "uploading"
+	case UploadStateOnQueue:
+		info.LocalUploadState = "queued"
+	case UploadStateConnecting:
+		info.LocalUploadState = "connecting"
+	}
 	switch {
 	case p.remotePieces.Len() > 0:
 		info.Progress = float64(p.remotePieces.Count()) / float64(p.remotePieces.Len())
