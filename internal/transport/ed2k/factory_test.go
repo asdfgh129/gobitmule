@@ -63,3 +63,37 @@ func TestDefaultEngineFactoryNoStateDir(t *testing.T) {
 	}
 	_ = time.Second // keep time import used if branch edits need it
 }
+
+// SecureIdent has to reach the goed2k Session: without it peers cannot verify
+// our user hash, so credit earned by uploads is not trusted (#5).
+func TestDefaultEngineFactoryPassesSecureIdent(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+	}{
+		{"enabled", true},
+		{"disabled", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			e, err := defaultEngineFactory(Goed2kConfig{
+				OutputDir:   dir,
+				StateDir:    dir,
+				SecureIdent: tc.enabled,
+			})()
+			if err != nil {
+				t.Fatalf("factory: %v", err)
+			}
+			re, ok := e.(*realEngine)
+			if !ok || re.c == nil {
+				t.Fatalf("factory returned %T, want *realEngine with a client", e)
+			}
+			if got := re.c.SecureIdent(); got != tc.enabled {
+				t.Fatalf("SecureIdent=%v, want %v", got, tc.enabled)
+			}
+			if err := re.Stop(); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+		})
+	}
+}

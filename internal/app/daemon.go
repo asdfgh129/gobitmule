@@ -339,6 +339,7 @@ func Run(ctx context.Context, opts Options) error {
 			NodesDat:    cfg.ED2K.NodesDat,
 			ServerMet:   cfg.ED2K.ServerMet,
 			Obfuscation: cfg.ED2K.Obfuscation,
+			SecureIdent: cfg.ED2K.SecureIdent,
 			EnableUPnP:  cfg.ED2K.EnableUPnP,
 			// #10 / #11: the block list and spam keywords are optional files.
 			IPFilterPath:   cfg.ED2K.IPFilter,

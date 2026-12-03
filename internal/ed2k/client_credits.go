@@ -11,6 +11,10 @@ type ClientCreditState struct {
 	PeerHash   protocol.Hash
 	Uploaded   uint64
 	Downloaded uint64
+	// Verified survives restarts so a peer that already passed Secure Ident
+	// stays trusted for callers of IsVerified; ScoreRatio itself follows eMule
+	// and does not penalize every peer with a missing/unknown ident state.
+	Verified bool `json:"verified,omitempty"`
 }
 
 type PeerCredit struct {
@@ -89,14 +93,26 @@ func (m *PeerCreditManager) IsVerified(hash protocol.Hash) bool {
 
 func (m *PeerCreditManager) ScoreRatio(hash protocol.Hash) float64 {
 	credit := m.credit(hash)
-	if credit == nil || credit.Downloaded < 1000000 {
+	if credit == nil || credit.Downloaded < 1048576 {
 		return 1.0
 	}
+	// eMule only zeroes the ratio for IS_IDFAILED/IS_IDBADGUY/IS_IDNEEDED;
+	// peers that never exchanged a SecureIdent key keep normal hash-based
+	// credit. We do not track those failure states, so do not over-penalize an
+	// otherwise valid peer with Verified==false here.
 	result := 10.0
 	if credit.Uploaded > 0 {
 		result = (float64(credit.Downloaded) * 2.0) / float64(credit.Uploaded)
 	}
+	// eMule takes the smallest of three caps: sqrt(D/1MiB+2), a linear ramp
+	// for the first 9.2MiB downloaded, and the hard cap 10.
 	limit := math.Sqrt(float64(credit.Downloaded)/1048576.0 + 2.0)
+	if credit.Downloaded < 9646899 {
+		linear := ((float64(credit.Downloaded)-1048576)/8598323)*2.34 + 1.0
+		if linear < limit {
+			limit = linear
+		}
+	}
 	if result > limit {
 		result = limit
 	}
@@ -122,6 +138,7 @@ func (m *PeerCreditManager) Snapshot() []ClientCreditState {
 			PeerHash:   credit.PeerHash,
 			Uploaded:   credit.Uploaded,
 			Downloaded: credit.Downloaded,
+			Verified:   credit.Verified,
 		})
 	}
 	sort.Slice(states, func(i, j int) bool {
@@ -143,6 +160,7 @@ func (m *PeerCreditManager) ApplySnapshot(states []ClientCreditState) {
 			PeerHash:   state.PeerHash,
 			Uploaded:   state.Uploaded,
 			Downloaded: state.Downloaded,
+			Verified:   state.Verified,
 		}
 	}
 }

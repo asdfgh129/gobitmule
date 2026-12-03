@@ -48,6 +48,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HashFromHashSet` 复算分块根 MD4，避免 OpenSSL 3 禁用 MD4 与手动字节序猜测。
 
 ### Fixed
+- **补齐与 eMule 的信用差距（2026-12-03）**：同一文件在 eMule 中能 4 源并发、分享率
+  15.05%，ud 却长期 0 速且 rank=1076。逐项核对后确认分块大小、HighID、超时、UDP reask
+  都已对齐，主因是 eMule 靠长期上传积累的信用与队首位置；同时发现三处可修缺陷：
+  `config.yaml` 的 `ed2k.secureIdent: true` 从未传入引擎（`NewSettings()` 默认
+  `SecureIdent=false`），现经 `Goed2kConfig.SecureIdent` 在 `daemon.go` 与
+  `defaultEngineFactory` 接通；`ScoreRatio()` 只有 sqrt 上限，现补齐 eMule 前 9.2 MiB
+  下载量的线性 ramp（`min(sqrt(D/1MiB+2), 1+(D-1MiB)/(9.2MiB-1MiB)*2.34)`），并避免在
+  未跟踪 `ID_FAILED/ID_BADGUY/ID_NEEDED` 时把所有未认证 peer 一律降到 1.0；
+  `ClientCreditState` 快照/恢复丢失 `Verified`，现增加 `json:"verified,omitempty"` 并在
+  `Snapshot()` / `ApplySnapshot()` 中保留。新增 `TestScoreRatioMatchesEMuleCaps`、
+  `TestClientCreditVerifiedSurvivesSnapshotAndJSON` 与
+  `TestDefaultEngineFactoryPassesSecureIdent`。剩余上传槽差异源于 ADR-0002 的速率权威
+  设计和长期做种积累，不属于配置漏接，详见 `docs/27 §13`。
 - **修复 eD2k 重启后进度归零（2026-12-03）**：`Resource.Files[].Path` 保留 ed2k:// 链接中的
   URL 转义名（如 `Blacked%20...mp4`），引擎解析链接时会 unescape 后再写盘；stale-resume
   检查却拿转义名去 `os.Stat`，误判文件缺失并把有效位图丢弃，表现为重启后任务从头下载

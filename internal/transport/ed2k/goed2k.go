@@ -153,6 +153,7 @@ type Goed2kConfig struct {
 	DisableRate     bool         // zero the engine's own upload limiter (ADR-0002)
 	DisableAutoSave bool         // zero AutoSaveInterval (ADR-0002)
 	Obfuscation     bool         // accept eMule basic obfuscation on incoming peers (ED-05)
+	SecureIdent     bool         // #5: RSA challenge; without it peers refuse to grant upload credit
 	EnableUPnP      bool         // #15: map the eD2k TCP/UDP listen ports on the gateway
 	IPFilterPath    string       // #10: ipfilter.dat-style peer block list
 	IPFilterLevel   int          // #10: blocked range level threshold (0..255)
@@ -310,6 +311,7 @@ func defaultEngineFactory(cfg Goed2kConfig) engineFactory {
 		}
 		st.EnableDHT = cfg.NodesDat != ""
 		st.EnableObfuscation = cfg.Obfuscation // ED-05: opt-in via config.ED2K.Obfuscation
+		st.SecureIdent = cfg.SecureIdent       // #5: opt-in via config.ED2K.SecureIdent; peers need this to trust our credit
 		st.EnableUPnP = cfg.EnableUPnP         // #15: opt-in via config.ED2K.EnableUPnP
 		st.IPFilterPath = cfg.IPFilterPath     // #10: peer block list
 		st.IPFilterLevel = cfg.IPFilterLevel   // #10: 0..255, default 127
