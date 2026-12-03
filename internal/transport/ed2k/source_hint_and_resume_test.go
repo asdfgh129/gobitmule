@@ -93,3 +93,31 @@ func TestDropStaleTransferResumeKeepsMatchingFile(t *testing.T) {
 		t.Fatalf("matching resume was dropped: %+v", got.Transfers)
 	}
 }
+
+// The Resource still carries the escaped ed2k:// name, while the engine wrote
+// the decoded one. Stat'ing the escaped spelling must not discard the bitmap.
+func TestDropStaleTransferResumeAcceptsEscapedName(t *testing.T) {
+	hashHex := strings.Repeat("EF", 16)
+	hash := protocol.MustHashFromString(hashHex)
+	dir := t.TempDir()
+	decodedPath := filepath.Join(dir, "resume file.bin")
+	if err := os.WriteFile(decodedPath, make([]byte, 16), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	escapedPath := filepath.Join(dir, "resume%20file.bin")
+	statePath := filepath.Join(dir, strings.ToLower(hashHex)+".json")
+	store := goed2k.NewFileClientStateStore(statePath)
+	if err := store.Save(&goed2k.ClientState{
+		Transfers: []goed2k.ClientTransferState{{Hash: hash, Size: 16, TargetPath: decodedPath}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dropStaleTransferResume(statePath, hashHex, escapedPath, 16, nil)
+	got, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Transfers) != 1 {
+		t.Fatalf("resume dropped because of URL-escaped name: %+v", got.Transfers)
+	}
+}

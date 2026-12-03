@@ -37,6 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HashFromHashSet` 复算分块根 MD4，避免 OpenSSL 3 禁用 MD4 与手动字节序猜测。
 
 ### Fixed
+- **修复 eD2k 重启后进度归零（2026-12-03）**：`Resource.Files[].Path` 保留 ed2k:// 链接中的
+  URL 转义名（如 `Blacked%20...mp4`），引擎解析链接时会 unescape 后再写盘；stale-resume
+  检查却拿转义名去 `os.Stat`，误判文件缺失并把有效位图丢弃，表现为重启后任务从头下载
+  （视频任务从 41MB 掉回 5MB）。现在 transport 层统一把文件名解码后再构造链接和检查路径，
+  路径比较同时兼容转义/解码两种写法，并在日志中打印实际 stat 路径。新增
+  `TestDropStaleTransferResumeAcceptsEscapedName`。新增 `tools/ed2kresumerecover`：按 resume
+  中的分块 MD4 重扫磁盘文件，仅把哈希匹配的块标为已校验（并清除这些块的陈旧部分块记录），
+  用于修复此前已被误删的位图。实测恢复视频任务 4/51 块、38.9MB，重启后 `resumedBytes`
+  从 0 恢复为 38912000，Budgie ISO 仍正常从 1.08GB 续传。
 - **eD2k 排队源新增 UDP reask（2026-12-03）**：对照 eMule `CUpDownClient::UDPReaskForDownload`
   与 `CClientUDPSocket`，排队源在 TCP 连接关闭后可经 `OP_REASKFILEPING (0x90)` 维持远端队列
   位置，对方回 `OP_REASKACK (0x91)` 更新 rank；rank 接近队首时立即可重连，不再每次都重走

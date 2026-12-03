@@ -233,7 +233,8 @@ func dropStaleTransferResume(statePath, hashHex, wantPath string, size int64, lo
 	if err != nil {
 		return
 	}
-	info, statErr := os.Stat(wantPath)
+	statPath := normalizeResumePath(wantPath)
+	info, statErr := os.Stat(statPath)
 	missing := statErr != nil
 	var onDisk int64
 	if !missing {
@@ -243,7 +244,7 @@ func dropStaleTransferResume(statePath, hashHex, wantPath string, size int64, lo
 	dropped := false
 	for _, tr := range state.Transfers {
 		if tr.Hash.Equal(hash) {
-			pathMatches := strings.EqualFold(filepath.Clean(tr.TargetPath), filepath.Clean(wantPath))
+			pathMatches := strings.EqualFold(normalizeResumePath(tr.TargetPath), statPath)
 			claimsComplete := resumePiecesAllSet(tr.ResumeData)
 			if !pathMatches || missing || (claimsComplete && size > 0 && onDisk != size) {
 				dropped = true
@@ -264,8 +265,19 @@ func dropStaleTransferResume(statePath, hashHex, wantPath string, size int64, lo
 	}
 	if logger != nil {
 		logger.Warn("ed2k stale resume dropped; transfer restarts from zero",
-			"hash", hashHex, "oldTarget", wantPath, "fileMissing", missing)
+			"hash", hashHex, "target", wantPath, "statPath", statPath, "fileMissing", missing)
 	}
+}
+
+// normalizeResumePath makes the stale-resume path check robust against the
+// two spellings the same eD2k file name can have: the escaped form carried in
+// the ed2k:// link and the decoded form the engine actually writes to disk.
+func normalizeResumePath(path string) string {
+	clean := filepath.Clean(path)
+	if decoded, err := url.QueryUnescape(clean); err == nil {
+		clean = filepath.Clean(decoded)
+	}
+	return clean
 }
 
 func resumePiecesAllSet(rd *protocol.TransferResumeData) bool {
@@ -358,6 +370,14 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 	size, name, err := primaryFile(r)
 	if err != nil {
 		return nil, 0, err
+	}
+	// Resource file names come from the ed2k link and may still be URL-escaped
+	// (e.g. "Blacked%20...mp4"). The engine unescapes the link name before it
+	// writes the part file, so normalize here too: otherwise the stale-resume
+	// check below stats the encoded name, declares the decoded file missing and
+	// throws away a perfectly good bitmap.
+	if decoded, uerr := url.QueryUnescape(name); uerr == nil {
+		name = decoded
 	}
 	if len(r.Identity.ED2KFileHash) != 32 {
 		return nil, 0, core.Err(core.E_INVALID_INPUT, "ed2k resource has no valid MD4 file hash")
