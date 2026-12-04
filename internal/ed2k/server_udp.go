@@ -59,6 +59,10 @@ type ServerUDP struct {
 	// These share the server UDP port in eMule but are not server datagrams:
 	// the rank is keyed by the source address, not by the server key.
 	onReaskAck func(string, uint16)
+	// onKad receives KAD2 datagrams that share this socket. eMule multiplexes
+	// server/peer UDP and KAD2 on one port; the marker byte tells them apart.
+	// Without a handler the datagram falls through to the server parser.
+	onKad func([]byte, *net.UDPAddr)
 }
 
 func NewServerUDP() *ServerUDP {
@@ -103,6 +107,30 @@ func (u *ServerUDP) SetReaskAckHandler(fn func(string, uint16)) {
 	u.mu.Lock()
 	u.onReaskAck = fn
 	u.mu.Unlock()
+}
+
+// SetKadHandler installs the KAD2 demux callback. It may be set after Start;
+// the receive loop reads it per datagram.
+func (u *ServerUDP) SetKadHandler(fn func([]byte, *net.UDPAddr)) {
+	u.mu.Lock()
+	u.onKad = fn
+	u.mu.Unlock()
+}
+
+// Conn exposes the bound socket so a KAD tracker can share the configured
+// eD2k UDP port instead of binding it a second time. The caller must not
+// close the returned connection; ServerUDP owns its lifetime.
+func (u *ServerUDP) Conn() *net.UDPConn {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.conn
+}
+
+// isKadUDPDatagram recognises KAD2 markers: plaintext 0xE4, or an obfuscated
+// datagram whose marker has bit0 clear (KadID key or receiver verify key).
+// Server envelopes use the distinct marker 0x01.
+func isKadUDPDatagram(marker byte) bool {
+	return marker == protocol.KademliaHeader || marker == 0x00 || marker == 0x02
 }
 
 // SendToPeer sends a plaintext peer datagram. It deliberately does not apply
@@ -220,6 +248,18 @@ func (u *ServerUDP) readLoop(conn *net.UDPConn,
 			}
 		}
 		datagram := append([]byte(nil), buf[:n]...)
+		// KAD2 and server/peer traffic share this socket in eMule. Dispatch
+		// KAD packets before the server decryptor so they are never recorded
+		// as server answers or fed to an RC4 key that does not fit them.
+		if len(datagram) > 0 && isKadUDPDatagram(datagram[0]) {
+			u.mu.Lock()
+			onKad := u.onKad
+			u.mu.Unlock()
+			if onKad != nil {
+				onKad(datagram, addr)
+				continue
+			}
+		}
 		if n >= 2 {
 			logx.Debug("server udp <- datagram", "bytes", n, "opcode", datagram[1], "from", addr.String(), "encrypted", datagram[0] != protocol.EdonkeyHeader)
 		}

@@ -352,3 +352,32 @@ func TestMinimalUIIsServed(t *testing.T) {
 		t.Fatalf("UI unavailable: %d", resp.StatusCode)
 	}
 }
+
+func TestShutdownEndpoint(t *testing.T) {
+	called := make(chan struct{}, 1)
+	srv := New(Options{
+		Control: newFakeControl(), Config: config.NewManager(config.Defaults(), nil),
+		Credentials: security.NewMemoryCredentialStore(),
+		Shutdown:    func() { called <- struct{}{} },
+	})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	code, body := request(t, "POST", ts.URL+"/api/v1/shutdown", "")
+	if code != http.StatusAccepted || body["accepted"] != true {
+		t.Fatalf("shutdown: %d %v", code, body)
+	}
+	select {
+	case <-called:
+	default:
+		t.Fatal("shutdown callback was not invoked")
+	}
+
+	// Embedded servers without a lifecycle hook must report the missing
+	// capability instead of pretending the daemon stopped.
+	plain, _, _ := newTestServer(t)
+	code, body = request(t, "POST", plain.URL+"/api/v1/shutdown", "")
+	if code != http.StatusServiceUnavailable || errCode(body) != core.E_CAPABILITY_UNAVAILABLE {
+		t.Fatalf("unwired shutdown: %d %v", code, body)
+	}
+}

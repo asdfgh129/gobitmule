@@ -17,6 +17,7 @@ import (
 type DHTTracker struct {
 	mu                  sync.Mutex
 	conn                *net.UDPConn
+	sharedConn          bool // conn is owned by ServerUDP; do not bind or close it here
 	listenPort          int
 	searchTimeout       time.Duration
 	combiner            kadproto.PacketCombiner
@@ -93,6 +94,36 @@ func NewDHTTracker(listenPort int, timeout time.Duration) *DHTTracker {
 	return tracker
 }
 
+// AttachUDPConn makes KAD2 use an already bound eD2k UDP socket. eMule runs
+// server UDP and KAD2 on the same port with one demultiplexing socket; binding
+// twice makes one of them fall back to an ephemeral port, so prefer sharing.
+// The tracker never closes a connection attached this way.
+func (t *DHTTracker) AttachUDPConn(conn *net.UDPConn) error {
+	if conn == nil {
+		return errors.New("dht tracker: nil shared udp conn")
+	}
+	t.startOnce.Do(func() {
+		t.conn = conn
+		t.sharedConn = true
+		if udpAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+			t.setListenPort(udpAddr.Port)
+		}
+		// The dedicated read loop normally drives KAD ticks. With a shared
+		// socket the ServerUDP receive loop feeds us packets, so keep a
+		// timer-only loop for traversal/timeouts.
+		go t.tickLoop()
+	})
+	return nil
+}
+
+// HandleDatagram processes a KAD2 datagram received by a shared UDP socket.
+func (t *DHTTracker) HandleDatagram(datagram []byte, addr *net.UDPAddr) {
+	if len(datagram) == 0 || addr == nil {
+		return
+	}
+	t.processDatagram(datagram, normalizeUDPAddr(addr))
+}
+
 func (t *DHTTracker) Start() error {
 	var err error
 	t.startOnce.Do(func() {
@@ -120,7 +151,7 @@ func (t *DHTTracker) Start() error {
 func (t *DHTTracker) Close() {
 	t.closeOnce.Do(func() {
 		close(t.stopCh)
-		if t.conn != nil {
+		if t.conn != nil && !t.sharedConn {
 			_ = t.conn.Close()
 		}
 	})
@@ -228,6 +259,27 @@ func (t *DHTTracker) SearchSources(hash protocol.Hash, size int64, cb func([]kad
 	return t.node.searchSources(hash, size, cb)
 }
 
+func (t *DHTTracker) tick() {
+	if t.node != nil {
+		t.node.tick()
+	}
+}
+
+// tickLoop keeps traversal/timeouts alive when the socket is shared with
+// ServerUDP (its receive loop cannot drive tick() in that case).
+func (t *DHTTracker) tickLoop() {
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-t.stopCh:
+			return
+		case <-tick.C:
+			t.tick()
+		}
+	}
+}
+
 func (t *DHTTracker) readLoop() {
 	buffer := make([]byte, 8192)
 	tick := time.NewTicker(500 * time.Millisecond)
@@ -240,9 +292,7 @@ func (t *DHTTracker) readLoop() {
 		case <-t.stopCh:
 			return
 		case <-tick.C:
-			if t.node != nil {
-				t.node.tick()
-			}
+			t.tick()
 		default:
 		}
 		if t.conn == nil {
@@ -259,113 +309,115 @@ func (t *DHTTracker) readLoop() {
 			}
 			continue
 		}
-		addr = normalizeUDPAddr(addr)
-		// Kad2 peers obfuscate every UDP packet. Learn their verify key from
-		// the encrypted header so later requests can be encrypted with it.
-		packet := buffer[:n]
-		encrypted := false
-		if plain, senderKey, ok := kadproto.DecryptDatagram(packet, t.selfID, t.udpVerifyKey); ok {
-			packet = plain
-			encrypted = true
-			t.rememberUDPKey(addr, senderKey)
+		t.processDatagram(buffer[:n], normalizeUDPAddr(addr))
+	}
+}
+
+func (t *DHTTracker) processDatagram(packet []byte, addr *net.UDPAddr) {
+	// Kad2 peers obfuscate every UDP packet. Learn their verify key from
+	// the encrypted header so later requests can be encrypted with it.
+	encrypted := false
+	if plain, senderKey, ok := kadproto.DecryptDatagram(packet, t.selfID, t.udpVerifyKey); ok {
+		packet = plain
+		encrypted = true
+		t.rememberUDPKey(addr, senderKey)
+	}
+	// Packet-level observability: with -debug, distinguish "no packet"
+	// from "packet arrived but failed to decode". opcode 0 / len<2 means
+	// a malformed or non-KAD datagram.
+	recvOpcode := byte(0)
+	if len(packet) >= 2 {
+		recvOpcode = packet[1]
+	}
+	logx.Debug("kad udp recv", "from", addr.String(), "bytes", len(packet),
+		"header", recvOpcode, "encrypted", encrypted)
+	opcode, message, err := t.combiner.Unpack(packet)
+	if err != nil {
+		logx.Debug("kad udp recv decode failed", "from", addr.String(),
+			"bytes", len(packet), "err", err.Error())
+		return
+	}
+	switch opcode {
+	case kadproto.SearchResOp:
+		t.node.processSearchRes(addr, *(message.(*kadproto.SearchRes)))
+	case kadproto.SearchSrcReqOp:
+		t.node.processSearchSourcesReq(addr, *(message.(*kadproto.SearchSourcesReq)))
+	case kadproto.SearchKeysReqOp:
+		t.node.processSearchKeysReq(addr, *(message.(*kadproto.SearchKeysReq)))
+	case kadproto.BootstrapResOp:
+		t.node.processBootstrapRes(addr, *(message.(*kadproto.BootstrapRes)))
+	case kadproto.ResOp:
+		t.node.processFindRes(addr, *(message.(*kadproto.Res)))
+	case kadproto.HelloReqOp:
+		t.node.processHelloReq(addr, *(message.(*kadproto.Hello)))
+	case kadproto.HelloResOp:
+		t.node.processHelloRes(addr, *(message.(*kadproto.Hello)))
+	case kadproto.BootstrapReqOp:
+		t.node.processBootstrapReq(addr)
+	case kadproto.ReqOp:
+		t.node.processFindReq(addr, *(message.(*kadproto.Req)))
+	case kadproto.PublishSourceReqOp:
+		t.node.processPublishSourcesReq(addr, *(message.(*kadproto.PublishSourcesReq)))
+	case kadproto.PublishKeysReqOp:
+		t.node.processPublishKeysReq(addr, *(message.(*kadproto.PublishKeysReq)))
+	case kadproto.PublishNotesReqOp:
+		t.node.processPublishNotesReq(addr, *(message.(*kadproto.PublishNotesReq)))
+	case kadproto.PublishResOp:
+		t.node.processPublishRes(addr, *(message.(*kadproto.PublishRes)))
+	case kadproto.PublishNotesResOp:
+		t.node.processPublishNotesRes(addr, *(message.(*kadproto.PublishNotesRes)))
+	case kadproto.PingOp:
+		t.node.processPing(addr)
+	case kadproto.PongOp:
+		t.node.processPong(addr, *(message.(*kadproto.Pong)))
+	case kadproto.FirewalledReqOp:
+		t.node.processFirewalledReq(addr, *(message.(*kadproto.FirewalledReq)))
+	case kadproto.LegacyFirewalledReqOp:
+		legacy := *(message.(*kadproto.LegacyFirewalledReq))
+		t.node.processLegacyFirewalledReq(addr, legacy)
+	case kadproto.FirewalledResOp:
+		t.node.processFirewalledRes(addr, *(message.(*kadproto.FirewalledRes)))
+	case kadproto.FirewalledUdpOp:
+		t.node.processFirewalledUDP(addr, *(message.(*kadproto.FirewalledUDP)))
+	case kadproto.SearchNotesReqOp:
+		t.node.processSearchNotesReq(addr, *(message.(*kadproto.SearchNotesReq)))
+	case kadproto.SearchNotesResOp, kadproto.HelloResAckOp, kadproto.PublishResAckOp:
+		return
+	case kadproto.FindBuddyReqOp:
+		// #7: a peer asks us to be its buddy. Reply with our TCP port and
+		// remember its UDP + TCP address so callbacks can be forwarded.
+		req := message.(*kadproto.FindBuddyReq)
+		t.mu.Lock()
+		t.buddyAddr = addr
+		t.buddyPeerTCP = &net.TCPAddr{IP: addr.IP, Port: int(req.TCPPort)}
+		port := t.buddyTCPPort
+		t.mu.Unlock()
+		_, _ = t.writePacket(addr, kadproto.FindBuddyRes{TCPPort: uint16(port)})
+		logx.Debug("kad find-buddy request", "from", addr.String(), "peerTCP", req.TCPPort, "answeredPort", port)
+	case kadproto.FindBuddyResOp:
+		res := message.(*kadproto.FindBuddyRes)
+		t.mu.Lock()
+		t.buddyAddr = addr
+		t.mu.Unlock()
+		logx.Debug("kad find-buddy response", "from", addr.String(), "peerTCP", res.TCPPort)
+	case kadproto.CallbackReqOp:
+		// #7: somebody wants to reach our buddy. Forward <check><file><ip><port>
+		// over the buddy's TCP connection (eMule Process_KADEMLIA_CALLBACK_REQ);
+		// the requester TCP port rides in the packet, its IP is the UDP source.
+		req := message.(*kadproto.CallbackReq)
+		t.mu.Lock()
+		buddy := t.buddyPeerTCP
+		onBuddy := t.onBuddyCallback
+		t.mu.Unlock()
+		requester := protocol.EndpointFromInet(&net.TCPAddr{IP: addr.IP, Port: int(req.TCPPort)})
+		if onBuddy != nil && buddy != nil && req.TCPPort > 0 {
+			onBuddy(buddy, req.Check, req.File, requester)
+		} else if t.onCallback != nil && req.TCPPort > 0 && addr != nil {
+			// No buddy relationship yet: keep the legacy behaviour of offering
+			// the requester as a source so the transfer can still progress.
+			t.onCallback(protocol.EndpointFromInet(&net.TCPAddr{IP: addr.IP, Port: int(req.TCPPort)}))
 		}
-		// Packet-level observability: with -debug, distinguish "no packet"
-		// from "packet arrived but failed to decode". opcode 0 / len<2 means
-		// a malformed or non-KAD datagram.
-		recvOpcode := byte(0)
-		if len(packet) >= 2 {
-			recvOpcode = packet[1]
-		}
-		logx.Debug("kad udp recv", "from", addr.String(), "bytes", n,
-			"header", recvOpcode, "encrypted", encrypted)
-		opcode, message, err := t.combiner.Unpack(packet)
-		if err != nil {
-			logx.Debug("kad udp recv decode failed", "from", addr.String(),
-				"bytes", n, "err", err.Error())
-			continue
-		}
-		switch opcode {
-		case kadproto.SearchResOp:
-			t.node.processSearchRes(addr, *(message.(*kadproto.SearchRes)))
-		case kadproto.SearchSrcReqOp:
-			t.node.processSearchSourcesReq(addr, *(message.(*kadproto.SearchSourcesReq)))
-		case kadproto.SearchKeysReqOp:
-			t.node.processSearchKeysReq(addr, *(message.(*kadproto.SearchKeysReq)))
-		case kadproto.BootstrapResOp:
-			t.node.processBootstrapRes(addr, *(message.(*kadproto.BootstrapRes)))
-		case kadproto.ResOp:
-			t.node.processFindRes(addr, *(message.(*kadproto.Res)))
-		case kadproto.HelloReqOp:
-			t.node.processHelloReq(addr, *(message.(*kadproto.Hello)))
-		case kadproto.HelloResOp:
-			t.node.processHelloRes(addr, *(message.(*kadproto.Hello)))
-		case kadproto.BootstrapReqOp:
-			t.node.processBootstrapReq(addr)
-		case kadproto.ReqOp:
-			t.node.processFindReq(addr, *(message.(*kadproto.Req)))
-		case kadproto.PublishSourceReqOp:
-			t.node.processPublishSourcesReq(addr, *(message.(*kadproto.PublishSourcesReq)))
-		case kadproto.PublishKeysReqOp:
-			t.node.processPublishKeysReq(addr, *(message.(*kadproto.PublishKeysReq)))
-		case kadproto.PublishNotesReqOp:
-			t.node.processPublishNotesReq(addr, *(message.(*kadproto.PublishNotesReq)))
-		case kadproto.PublishResOp:
-			t.node.processPublishRes(addr, *(message.(*kadproto.PublishRes)))
-		case kadproto.PublishNotesResOp:
-			t.node.processPublishNotesRes(addr, *(message.(*kadproto.PublishNotesRes)))
-		case kadproto.PingOp:
-			t.node.processPing(addr)
-		case kadproto.PongOp:
-			t.node.processPong(addr, *(message.(*kadproto.Pong)))
-		case kadproto.FirewalledReqOp:
-			t.node.processFirewalledReq(addr, *(message.(*kadproto.FirewalledReq)))
-		case kadproto.LegacyFirewalledReqOp:
-			legacy := *(message.(*kadproto.LegacyFirewalledReq))
-			t.node.processLegacyFirewalledReq(addr, legacy)
-		case kadproto.FirewalledResOp:
-			t.node.processFirewalledRes(addr, *(message.(*kadproto.FirewalledRes)))
-		case kadproto.FirewalledUdpOp:
-			t.node.processFirewalledUDP(addr, *(message.(*kadproto.FirewalledUDP)))
-		case kadproto.SearchNotesReqOp:
-			t.node.processSearchNotesReq(addr, *(message.(*kadproto.SearchNotesReq)))
-		case kadproto.SearchNotesResOp, kadproto.HelloResAckOp, kadproto.PublishResAckOp:
-			continue
-		case kadproto.FindBuddyReqOp:
-			// #7: a peer asks us to be its buddy. Reply with our TCP port and
-			// remember its UDP + TCP address so callbacks can be forwarded.
-			req := message.(*kadproto.FindBuddyReq)
-			t.mu.Lock()
-			t.buddyAddr = addr
-			t.buddyPeerTCP = &net.TCPAddr{IP: addr.IP, Port: int(req.TCPPort)}
-			port := t.buddyTCPPort
-			t.mu.Unlock()
-			_, _ = t.writePacket(addr, kadproto.FindBuddyRes{TCPPort: uint16(port)})
-			logx.Debug("kad find-buddy request", "from", addr.String(), "peerTCP", req.TCPPort, "answeredPort", port)
-		case kadproto.FindBuddyResOp:
-			res := message.(*kadproto.FindBuddyRes)
-			t.mu.Lock()
-			t.buddyAddr = addr
-			t.mu.Unlock()
-			logx.Debug("kad find-buddy response", "from", addr.String(), "peerTCP", res.TCPPort)
-		case kadproto.CallbackReqOp:
-			// #7: somebody wants to reach our buddy. Forward <check><file><ip><port>
-			// over the buddy's TCP connection (eMule Process_KADEMLIA_CALLBACK_REQ);
-			// the requester TCP port rides in the packet, its IP is the UDP source.
-			req := message.(*kadproto.CallbackReq)
-			t.mu.Lock()
-			buddy := t.buddyPeerTCP
-			onBuddy := t.onBuddyCallback
-			t.mu.Unlock()
-			requester := protocol.EndpointFromInet(&net.TCPAddr{IP: addr.IP, Port: int(req.TCPPort)})
-			if onBuddy != nil && buddy != nil && req.TCPPort > 0 {
-				onBuddy(buddy, req.Check, req.File, requester)
-			} else if t.onCallback != nil && req.TCPPort > 0 && addr != nil {
-				// No buddy relationship yet: keep the legacy behaviour of offering
-				// the requester as a source so the transfer can still progress.
-				t.onCallback(protocol.EndpointFromInet(&net.TCPAddr{IP: addr.IP, Port: int(req.TCPPort)}))
-			}
-			logx.Debug("kad callback request", "from", addr.String(), "peerTCP", req.TCPPort, "buddy", buddyString(buddy))
-		}
+		logx.Debug("kad callback request", "from", addr.String(), "peerTCP", req.TCPPort, "buddy", buddyString(buddy))
 	}
 }
 

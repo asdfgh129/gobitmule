@@ -184,7 +184,7 @@ make l4-run        # 隔离实验室执行外部矩阵（示例 stub 配置必�
 > 可用 `GOVULNCHECK=<path>` 指定）。工具缺失或漏洞库不可达时该门禁明确报 WARN，不会伪装通过。
 > 若本机全局 `GOSUMDB=off`，Makefile 会在项目级设为 `sum.golang.org` 以允许 `GOTOOLCHAIN=auto` 校验工具链模块，不修改用户全局配置。
 
-启动 daemon 与 CLI（默认 `127.0.0.1:0` 随机端口 + 本地发现文件，不占固定 6800）：
+直接启动 daemon 与 CLI（默认 `127.0.0.1:0` 随机端口 + 本地发现文件，不占固定 6800；本机的根目录脚本默认 `127.0.0.1:50196`，见下）：
 
 统一入口为 `GoBitMule`（Windows 为 `GoBitMule.exe`）：无参数或以 `-` 开头启动 daemon，
 `ctl <command>` 或直接 `<command>` 走 CLI；`cmd/udd` / `cmd/udctl` 保留为兼容薄包装，
@@ -201,7 +201,16 @@ go run ./cmd/gobitmule show <id>
 # 等价的显式 CLI 形式：go run ./cmd/gobitmule ctl list
 ```
 
-Windows 本机：`scripts\build-local.bat` 只产出 `dist\GoBitMule.exe`，`scripts\run-local.bat` 用它启动 daemon。
+本机开发请用根目录的跨平台通用脚本（Windows/macOS/Linux 同样命令，只需 Go）：
+
+```bash
+go run . build   # 构建 Web UI + dist/GoBitMule(.exe)，并做 version 冒烟检查
+go run . run     # 暂停运行中任务 → 优雅停止旧 daemon → 启动新 daemon（默认后台）
+go run . stop    # 仅停止当前 daemon
+go run . status  # 查看发现文件中的 addr / pid / 健康状态
+```
+
+`go run . run --foreground` 可让 daemon 留在前台；`--build` 强制先构建，`--log-file` / `--listen` / `--config` 可覆盖默认参数。脚本会先暂停 `Running` 任务落盘，再请求 `POST /api/v1/shutdown`；旧 daemon 不支持该端点时回退到进程信号，并确认端口释放后才启动新进程。若目标 `dist/GoBitMule.exe` 正被 daemon 占用（Windows 不允许覆盖运行中的 exe），`go run . build` 也会先优雅停掉它再编译。
 
 浏览器打开 daemon 地址即为嵌入式 **Vue 3 + TypeScript Web 控制台**（`web/` 源码，构建为单文件由 `go:embed` 嵌入）：概览 / 任务 / 新建下载 / 设置 / 运维五个分区；`GET /api/v1/healthz`、`/stats`、`/capabilities`、`GET /events/history` 与 `WS /api/v1/events` 可用，前端类型化 RPC 方法到 L0 路由的映射见 [`docs/07` §9](docs/07-接口规范-API.md)。本地开发：`make web`（或 `cd web && npm run dev`，用 `UD_API_TARGET` 指向 daemon 端口）。
 

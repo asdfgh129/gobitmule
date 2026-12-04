@@ -59,6 +59,9 @@ type Options struct {
 	// the rate columns empty instead of showing fabricated zeros for engines
 	// that cannot report them.
 	Runtime TaskRuntimeProvider
+	// Shutdown asks the daemon to stop gracefully. Optional: when absent the
+	// REST endpoint reports E_CAPABILITY_UNAVAILABLE and JSON-RPC stays a no-op.
+	Shutdown func()
 }
 
 // TaskRuntimeSnapshot is the transport's live view of one transfer. Rates are
@@ -115,6 +118,7 @@ type Server struct {
 	sources      TaskSourceProvider
 	bitfield     TaskLocalBitfieldProvider
 	runtime      TaskRuntimeProvider
+	shutdown     func()
 	// rpc is the optional L1 aria2 facade (ADR-0031). Nil when disabled, in
 	// which case /jsonrpc is not registered and returns 404.
 	rpc *rpcFacade
@@ -138,7 +142,7 @@ func New(opts Options) *Server {
 		requireAuth: opts.RequireAuth, idempotent: make(map[string]core.TaskID),
 		eventHistory: opts.EventHistory, search: opts.Search, network: opts.Network,
 		sources: opts.Sources, bitfield: opts.LocalBitfield, runtime: opts.Runtime,
-		tickets: make(map[string]time.Time),
+		shutdown: opts.Shutdown, tickets: make(map[string]time.Time),
 	}
 	// ADR-0031: opt-in L1 aria2 facade. When disabled the JSON-RPC routes are
 	// not registered at all, so the wire surface stays at L0 byte-for-byte.
@@ -167,6 +171,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("PATCH /api/v1/config", s.patchConfig)
 	mux.HandleFunc("GET /api/v1/stats", s.stats)
 	mux.HandleFunc("GET /api/v1/healthz", s.health)
+	mux.HandleFunc("POST /api/v1/shutdown", s.shutdownHandler)
 	mux.HandleFunc("POST /api/v1/credentials", s.putCredential)
 	mux.HandleFunc("GET /api/v1/ed2k/search", s.getED2KSearch)
 	mux.HandleFunc("POST /api/v1/ed2k/search", s.startED2KSearch)
@@ -719,6 +724,18 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusServiceUnavailable
 	}
 	writeJSON(w, code, h)
+}
+
+// shutdownHandler is the local control-plane hook used by the root devtool.
+// The daemon owns process lifetime: this only requests a graceful stop, and
+// the caller polls /healthz and the discovery PID to confirm it happened.
+func (s *Server) shutdownHandler(w http.ResponseWriter, r *http.Request) {
+	if s.shutdown == nil {
+		writeError(w, core.Err(core.E_CAPABILITY_UNAVAILABLE, "graceful shutdown is not wired"))
+		return
+	}
+	s.shutdown()
+	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
 }
 
 func (s *Server) putCredential(w http.ResponseWriter, r *http.Request) {

@@ -6186,6 +6186,11 @@ P1 WBS 7 之后仍未接入 <code>bt.clientConfig</code>（固定 <code>NoUpload
 </tr>
 <tr>
 <td>POST</td>
+<td><code>/shutdown</code></td>
+<td>请求 daemon 优雅停机：<code>202 {"accepted":true}</code>；触发任务落盘、端口释放与发现文件清理，供根目录 <code>go run . run/stop</code> 使用。未接线时返回 <code>E_CAPABILITY_UNAVAILABLE</code></td>
+</tr>
+<tr>
+<td>POST</td>
 <td><code>/credentials</code></td>
 <td>写入凭据到钥匙串，返回 <code>cred_ref</code>。<strong>凭据后端由 daemon 按宿主择优</strong>（ADR-0015 ④）：<code>macos-keychain</code> / <code>windows-dpapi</code> / <code>linux-secret-service</code> 为 OS 钥匙串；<code>file</code> 为 0600 文件，<strong>不是钥匙串</strong>；<code>memory</code> 重启即失。实际后端经 <code>GET /capabilities</code> 的 <code>credentials</code> 字段如实上报</td>
 </tr>
@@ -10327,8 +10332,10 @@ make l4-audit     # 独立审计已产出证据包的完整性（NOT L4 执行�
 make web          # npm ci + vue-tsc + vite build → internal/api/ui/index.html（单文件，提交入库）
 make web-check    # 校验已提交 UI 产物与 web/ 源码一致（CI 必跑）
 make build        # 六平台 CGO_ENABLED=0 构建（内嵌 UI 产物）
-scripts\build-local.bat  # Windows 本机：只产出 dist\GoBitMule.exe（daemon + CLI）
-scripts\run-local.bat    # 用 dist\GoBitMule.exe 启动 daemon
+go run . build           # 根目录跨平台脚本：Web UI + dist/GoBitMule(.exe) + 冒烟检查
+go run . run             # 停旧进程 → 启新进程（后台，日志 dist/GoBitMule.log）
+go run . run --foreground # 同上但保持前台；--build 可强制先构建
+go run . stop            # 仅停旧 daemon
 GoBitMule ctl list       # 控制已运行的 daemon（也可直接 GoBitMule list）
 make docs         # python3 tools/build_docs.py → docs/_site/
 make sbom         # CycloneDX SBOM + go version -m 校验
@@ -10365,6 +10372,7 @@ make release      # 汇总产物 + changelog + 发布
 </tr>
 </tbody>
 </table>
+<p>根目录 <code>devtool.go</code> 是唯一的本地构建/运行脚本（跨平台，仅需 Go）：<code>go run . build</code> 构建内嵌 UI 与单二进制；若目标 <code>dist/GoBitMule.exe</code> 正被 daemon 占用（Windows 不允许覆盖运行中的 exe），会先优雅停掉旧进程再编译。<code>go run . run</code> 会先暂停 <code>Running</code> 任务落盘，请求 <code>POST /api/v1/shutdown</code> 优雅停机（旧二进制无此端点时回退到进程信号），确认端口释放后再启动新 daemon；<code>go run . stop</code> 与 <code>go run . status</code> 分别用于停机与查看发现文件。日志默认追加到 <code>dist/GoBitMule.log</code>。</p>
 <h2 id="h-doc-13--4-cicd">4. CI/CD 流水线</h2>
 <pre class="mermaid">graph LR
     A[commit / PR] --> B[lint + 架构依赖检查]
@@ -18863,6 +18871,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html" target
 </blockquote>
 <h3 id="h-changelog--added">Added</h3>
 <ul>
+<li><strong>根目录跨平台构建/运行脚本（2026-12-04）</strong>：新增 <code>devtool.go</code>，统一用 <code>go run . build</code> /
+  <code>go run . run</code> / <code>go run . stop</code> / <code>go run . status</code> 覆盖 Windows/macOS/Linux。构建会先重建
+  Web UI（npm 可用时），再以 <code>CGO_ENABLED=0</code> 与 <code>-buildvcs=false</code> 产出 <code>dist/GoBitMule(.exe)</code>
+  并做 version 冒烟检查；运行会先暂停 <code>Running</code> 任务、优雅停止旧 daemon、确认端口释放后
+  再启动新进程，日志默认追加到 <code>dist/GoBitMule.log</code>。旧的 <code>scripts/build-local.bat</code> /
+  <code>scripts/run-local.bat</code> 已删除，避免多入口混淆。</li>
+<li><strong>优雅停机控制面（2026-12-04）</strong>：新增 <code>POST /api/v1/shutdown</code>（<code>202 {"accepted":true}</code>），
+  与 OS 信号共用 daemon 的取消路径；JSON-RPC <code>shutdown</code> / <code>forceShutdown</code> 从 no-op 改为转发。
+  根目录运行脚本优先走该端点，旧二进制无端点时回退到进程信号，确保任务进度落盘与端口释放。</li>
 <li><strong>启动时从磁盘自愈续传位图（2026-12-03）</strong>：新增第三层恢复——<code>resume.json</code>
   索引丢失但 <code>.part</code> 文件仍有数据时，启动加载前自动从磁盘重建已下载 piece 位图。
   只标记完整 piece，尾部不满 9.3 MiB 的不标记；hash 索引缺失时不写部分 hashset，
@@ -18889,6 +18906,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html" target
 </ul>
 <h3 id="h-changelog--fixed">Fixed</h3>
 <ul>
+<li><strong>隔离 daemon 测试的 Windows 状态库（2026-12-04）</strong>：<code>TestRunServesHealthAndShutsDown</code>
+  此前未传 <code>DBPath</code>，在 Windows 上会打开真实 <code>%AppData%\ud\state.db</code>：运行中的 daemon 锁库
+  时测试启动超时，空闲时则会覆盖操作员的任务记录。现在该测试使用临时 <code>AppData</code> 与临时 DB。</li>
+<li><strong>Kad 与 server UDP 共用 54672，不再回退临时端口（2026-12-04）</strong>：此前同一 Session 的
+  <code>ServerUDP</code> 先绑定配置的 UDP 端口，<code>DHTTracker</code> 随后再绑同一端口失败并回退到临时端口，
+  对外广告的 Kad 端口因此不稳定。现在 <code>ServerUDP</code> 暴露唯一 socket，<code>DHTTracker.AttachUDPConn</code>
+  用它收发 KAD2，<code>ServerUDP</code> 按协议头分流（明文 0xE3 / 0xE4；加密标记 0x01 与 0x00/0x02），
+  Kad 的 500ms tick 改由独立计时协程驱动。新增 3 个测试覆盖分流、共享 socket 生命周期与
+  BootstrapReq 往返。</li>
 <li><strong>修复 Ctrl+C / 暂停后进度清零（2026-12-03）</strong>：<code>Client.Stop()</code> 原先把所有 transfer
   <code>Abort(false)</code> 之后再 <code>SaveState()</code>，而 <code>snapshotState()</code> 会跳过已 aborted 的 transfer
   （「已取消任务不应复活」）。结果是退出时最后一次写盘把 10 秒自动保存的位图覆盖成空
@@ -25428,7 +25454,7 @@ make l4-run        # 隔离实验室执行外部矩阵（示例 stub 配置必�
 可用 <code>GOVULNCHECK=&lt;path&gt;</code> 指定）。工具缺失或漏洞库不可达时该门禁明确报 WARN，不会伪装通过。
 若本机全局 <code>GOSUMDB=off</code>，Makefile 会在项目级设为 <code>sum.golang.org</code> 以允许 <code>GOTOOLCHAIN=auto</code> 校验工具链模块，不修改用户全局配置。</p>
 </blockquote>
-<p>启动 daemon 与 CLI（默认 <code>127.0.0.1:0</code> 随机端口 + 本地发现文件，不占固定 6800）：</p>
+<p>直接启动 daemon 与 CLI（默认 <code>127.0.0.1:0</code> 随机端口 + 本地发现文件，不占固定 6800；本机的根目录脚本默认 <code>127.0.0.1:50196</code>，见下）：</p>
 <p>统一入口为 <code>GoBitMule</code>（Windows 为 <code>GoBitMule.exe</code>）：无参数或以 <code>-</code> 开头启动 daemon，
 <code>ctl &lt;command&gt;</code> 或直接 <code>&lt;command&gt;</code> 走 CLI；<code>cmd/udd</code> / <code>cmd/udctl</code> 保留为兼容薄包装，
 共用 <code>internal/daemoncmd</code> / <code>internal/ctlcmd</code>，不再各自产出到 <code>dist/</code>。</p>
@@ -25441,7 +25467,13 @@ go run ./cmd/gobitmule list
 go run ./cmd/gobitmule show &lt;id&gt;
 # 等价的显式 CLI 形式：go run ./cmd/gobitmule ctl list
 </code></pre>
-<p>Windows 本机：<code>scripts\build-local.bat</code> 只产出 <code>dist\GoBitMule.exe</code>，<code>scripts\run-local.bat</code> 用它启动 daemon。</p>
+<p>本机开发请用根目录的跨平台通用脚本（Windows/macOS/Linux 同样命令，只需 Go）：</p>
+<pre><code class="language-bash">go run . build   # 构建 Web UI + dist/GoBitMule(.exe)，并做 version 冒烟检查
+go run . run     # 暂停运行中任务 → 优雅停止旧 daemon → 启动新 daemon（默认后台）
+go run . stop    # 仅停止当前 daemon
+go run . status  # 查看发现文件中的 addr / pid / 健康状态
+</code></pre>
+<p><code>go run . run --foreground</code> 可让 daemon 留在前台；<code>--build</code> 强制先构建，<code>--log-file</code> / <code>--listen</code> / <code>--config</code> 可覆盖默认参数。脚本会先暂停 <code>Running</code> 任务落盘，再请求 <code>POST /api/v1/shutdown</code>；旧 daemon 不支持该端点时回退到进程信号，并确认端口释放后才启动新进程。若目标 <code>dist/GoBitMule.exe</code> 正被 daemon 占用（Windows 不允许覆盖运行中的 exe），<code>go run . build</code> 也会先优雅停掉它再编译。</p>
 <p>浏览器打开 daemon 地址即为嵌入式 <strong>Vue 3 + TypeScript Web 控制台</strong>（<code>web/</code> 源码，构建为单文件由 <code>go:embed</code> 嵌入）：概览 / 任务 / 新建下载 / 设置 / 运维五个分区；<code>GET /api/v1/healthz</code>、<code>/stats</code>、<code>/capabilities</code>、<code>GET /events/history</code> 与 <code>WS /api/v1/events</code> 可用，前端类型化 RPC 方法到 L0 路由的映射见 <a href="#/doc-07"><code>docs/07</code> §9</a>。本地开发：<code>make web</code>（或 <code>cd web &amp;&amp; npm run dev</code>，用 <code>UD_API_TARGET</code> 指向 daemon 端口）。</p>
 <blockquote>
 <p>若默认 Go 模块代理不可达，可覆盖：<code>GOPROXY=https://goproxy.cn,direct make build</code>。</p>

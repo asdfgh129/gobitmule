@@ -291,6 +291,20 @@ func (c *Client) Start() error {
 			return
 		}
 		if tracker := c.GetDHTTracker(); tracker != nil {
+			// eMule multiplexes server/peer UDP and KAD2 on the configured
+			// port with one socket. Reusing the already bound ServerUDP
+			// connection keeps KAD2 on that port instead of falling back to
+			// an ephemeral one after a second bind fails.
+			if u := c.session.serverUDP; u != nil {
+				if conn := u.Conn(); conn != nil && tracker.ListenPort() > 0 {
+					if err := tracker.AttachUDPConn(conn); err != nil {
+						debugPeerf("kad shared udp attach failed: %v", err)
+					} else {
+						u.SetKadHandler(tracker.HandleDatagram)
+						debugPeerf("kad shares server udp port=%d", tracker.ListenPort())
+					}
+				}
+			}
 			if startErr := tracker.Start(); startErr != nil {
 				err = startErr
 				c.session.CloseListener()

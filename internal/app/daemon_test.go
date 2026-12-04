@@ -90,6 +90,7 @@ func waitForDiscovery(t *testing.T, path string) Discovery {
 func TestRunServesHealthAndShutsDown(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("AppData", t.TempDir()) // Windows: never open the operator's real state.db
 	work := t.TempDir()
 	t.Chdir(work)
 
@@ -98,7 +99,8 @@ func TestRunServesHealthAndShutsDown(t *testing.T) {
 	cfgPath := writeConfig(t, fmt.Sprintf(
 		"listen: \"127.0.0.1:0\"\ndownloadDir: %q\nlogLevel: \"error\"\n", dl))
 
-	h := startDaemon(t, Options{ConfigPath: cfgPath, DiscoveryOverride: discovery})
+	h := startDaemon(t, Options{ConfigPath: cfgPath, DiscoveryOverride: discovery,
+		DBPath: filepath.Join(work, "state.db")})
 	d := waitForDiscovery(t, discovery)
 	if d.PID != os.Getpid() || d.Version == "" || d.StartedAt == 0 {
 		t.Fatalf("incomplete discovery record: %+v", d)

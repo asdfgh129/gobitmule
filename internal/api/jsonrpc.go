@@ -327,7 +327,12 @@ func (f *rpcFacade) call(ctx context.Context, method string, params []json.RawMe
 	case "saveSession":
 		return "OK", nil // SQLite is the single source of truth (ADR-0019).
 	case "shutdown", "forceShutdown":
-		return "", nil // no-op: daemon lifecycle is out of the facade's scope
+		// The daemon owns lifecycle; the facade only relays the request.
+		// Without a wired callback (tests / embedded servers) it stays a no-op.
+		if f.s.shutdown != nil {
+			f.s.shutdown()
+		}
+		return "", nil
 	case "system.multicall":
 		return f.multicall(ctx, params)
 	case "system.listMethods":

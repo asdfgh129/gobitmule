@@ -171,6 +171,7 @@
 | GET | `/config` · PATCH `/config` | 全局配置（限速、并发、目录、代理、SSRF 白名单） |
 | GET | `/stats` | 全局吞吐、连接数、任务统计 |
 | GET | `/healthz` | 健康检查（含 DB 与 sidecar 状态摘要） |
+| POST | `/shutdown` | 请求 daemon 优雅停机：`202 {"accepted":true}`；触发任务落盘、端口释放与发现文件清理，供根目录 `go run . run/stop` 使用。未接线时返回 `E_CAPABILITY_UNAVAILABLE` |
 | POST | `/credentials` | 写入凭据到钥匙串，返回 `cred_ref`。**凭据后端由 daemon 按宿主择优**（ADR-0015 ④）：`macos-keychain` / `windows-dpapi` / `linux-secret-service` 为 OS 钥匙串；`file` 为 0600 文件，**不是钥匙串**；`memory` 重启即失。实际后端经 `GET /capabilities` 的 `credentials` 字段如实上报 |
 | GET | `/events` (WS) | 事件推送；远程鉴权模式须带 `?ticket=`（见 §4） |
 | GET | `/events/history?limit=` | 持久化事件历史（默认 50，上限 200，按时间升序）。**2026-11-20 新增** |

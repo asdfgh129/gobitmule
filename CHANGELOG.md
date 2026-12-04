@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > （首条为 2026-11-10 的覆盖率债清零）。标签 message 附本文件摘要。
 
 ### Added
+- **根目录跨平台构建/运行脚本（2026-12-04）**：新增 `devtool.go`，统一用 `go run . build` /
+  `go run . run` / `go run . stop` / `go run . status` 覆盖 Windows/macOS/Linux。构建会先重建
+  Web UI（npm 可用时），再以 `CGO_ENABLED=0` 与 `-buildvcs=false` 产出 `dist/GoBitMule(.exe)`
+  并做 version 冒烟检查；运行会先暂停 `Running` 任务、优雅停止旧 daemon、确认端口释放后
+  再启动新进程，日志默认追加到 `dist/GoBitMule.log`。旧的 `scripts/build-local.bat` /
+  `scripts/run-local.bat` 已删除，避免多入口混淆。
+- **优雅停机控制面（2026-12-04）**：新增 `POST /api/v1/shutdown`（`202 {"accepted":true}`），
+  与 OS 信号共用 daemon 的取消路径；JSON-RPC `shutdown` / `forceShutdown` 从 no-op 改为转发。
+  根目录运行脚本优先走该端点，旧二进制无端点时回退到进程信号，确保任务进度落盘与端口释放。
 - **启动时从磁盘自愈续传位图（2026-12-03）**：新增第三层恢复——`resume.json`
   索引丢失但 `.part` 文件仍有数据时，启动加载前自动从磁盘重建已下载 piece 位图。
   只标记完整 piece，尾部不满 9.3 MiB 的不标记；hash 索引缺失时不写部分 hashset，
@@ -40,6 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `force: true` / `--force`。
 
 ### Fixed
+- **隔离 daemon 测试的 Windows 状态库（2026-12-04）**：`TestRunServesHealthAndShutsDown`
+  此前未传 `DBPath`，在 Windows 上会打开真实 `%AppData%\ud\state.db`：运行中的 daemon 锁库
+  时测试启动超时，空闲时则会覆盖操作员的任务记录。现在该测试使用临时 `AppData` 与临时 DB。
+- **Kad 与 server UDP 共用 54672，不再回退临时端口（2026-12-04）**：此前同一 Session 的
+  `ServerUDP` 先绑定配置的 UDP 端口，`DHTTracker` 随后再绑同一端口失败并回退到临时端口，
+  对外广告的 Kad 端口因此不稳定。现在 `ServerUDP` 暴露唯一 socket，`DHTTracker.AttachUDPConn`
+  用它收发 KAD2，`ServerUDP` 按协议头分流（明文 0xE3 / 0xE4；加密标记 0x01 与 0x00/0x02），
+  Kad 的 500ms tick 改由独立计时协程驱动。新增 3 个测试覆盖分流、共享 socket 生命周期与
+  BootstrapReq 往返。
 - **修复 Ctrl+C / 暂停后进度清零（2026-12-03）**：`Client.Stop()` 原先把所有 transfer
   `Abort(false)` 之后再 `SaveState()`，而 `snapshotState()` 会跳过已 aborted 的 transfer
   （「已取消任务不应复活」）。结果是退出时最后一次写盘把 10 秒自动保存的位图覆盖成空

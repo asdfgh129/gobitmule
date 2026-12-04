@@ -178,6 +178,12 @@ func ReadDiscovery() (Discovery, error) {
 
 // Run blocks until ctx is cancelled, then shuts down in order.
 func Run(ctx context.Context, opts Options) error {
+	// The REST shutdown hook and OS signals share one cancel path so both
+	// stop transfers, persist progress and release ports in the same order.
+	runCtx, requestShutdown := context.WithCancel(ctx)
+	defer requestShutdown()
+	ctx = runCtx
+
 	cfgPath := opts.ConfigPath
 	if cfgPath == "" {
 		if _, err := os.Stat("config.yaml"); err == nil {
@@ -421,6 +427,7 @@ func Run(ctx context.Context, opts Options) error {
 		// Fail closed: any non-loopback listener requires a Bearer token.
 		// config.Validate already rejects the token-less case at startup.
 		AuthToken: cfg.RemoteToken, RequireAuth: !loopback,
+		Shutdown: requestShutdown,
 	})
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

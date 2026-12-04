@@ -31,7 +31,7 @@ go run -buildvcs=false ./tools/ed2kresumerecover ^
   -size 4121487360 -apply
 if errorlevel 1 goto :fail
 
-echo [4/4] Done. Start the daemon with run-local.bat
+echo [4/4] Done. Start the daemon with: go run . run
 echo RECOVER_OK
 endlocal
 exit /b 0
