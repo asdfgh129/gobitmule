@@ -15,6 +15,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > （首条为 2026-11-10 的覆盖率债清零）。标签 message 附本文件摘要。
 
 ### Added
+- **启动时从磁盘自愈续传位图（2026-12-03）**：新增第三层恢复——`resume.json`
+  索引丢失但 `.part` 文件仍有数据时，启动加载前自动从磁盘重建已下载 piece 位图。
+  只标记完整 piece，尾部不满 9.3 MiB 的不标记；hash 索引缺失时不写部分 hashset，
+  让引擎在握手时向 peer 请求经文件 hash 校验的权威 hashset，避免未下载 piece 被
+  误判 hash mismatch。健康位图不触发扫描，正常启动零开销。共享函数
+  `RebuildResumeFromDisk` / `ResumeBitmapMissing`（`internal/transport/ed2k`）同时供
+  启动自愈和 `ed2kresumerecover` 工具使用；完整文件时校验重建 hashset 与文件 hash
+  一致，不一致则 fail-closed。新增 3 个单元测试。
+
+### Fixed
+- **修复 Ctrl+C / 暂停后进度清零（2026-12-03）**：`Client.Stop()` 原先把所有 transfer
+  `Abort(false)` 之后再 `SaveState()`，而 `snapshotState()` 会跳过已 aborted 的 transfer
+  （「已取消任务不应复活」）。结果是退出时最后一次写盘把 10 秒自动保存的位图覆盖成空
+  `transfers: []`，下次启动从 0 开始——磁盘上的 .part 文件其实完好。实测两个 resume
+  文件在退出瞬间被写成 `transfers=0`。现在 `snapshotState()` 按「是否有可续传数据」
+  区分：aborted 且位图/已下载块为空的空任务仍然丢弃（取消任务不会复活），aborted
+  但已有进度的 transfer 保留，位图与 `create_time` 得以写回。`abort-before-teardown`
+  仍保留以避免幻影进度。新增 `TestStopPersistsBitmapBeforeAbort` 覆盖该行为。
+- **恢复 run-local.bat 的控制台输出（2026-12-04）**：此前本地启动脚本把 daemon 的
+  stdout/stderr 全部重定向到 `dist\udd-local-run.log`，运行窗口里看不到任何启动信息，
+  容易被误认为脚本没有执行（日志实际一直在写）。现在默认直接输出到控制台；需要排查
+  续传/信用问题时可先设置 `UDD_LOG_FILE`（例如 `set UDD_LOG_FILE=dist\udd-local-run.log`）
+  再启动，仍可把完整调试日志写入指定文件。
+
+### Added
 - **补上传侧事件记录（2026-12-03）**：此前事件流只记录下载方视角（向对方请求、对方回块），
   上传方操作没有事件，任务详情「上传」Tab 只有瞬时队列快照。现在引擎在收到 StartUpload /
   RequestParts、加入上传队列、发送 QueueRanking / AcceptUpload、发送 SendingPart、上传

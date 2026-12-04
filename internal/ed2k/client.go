@@ -352,6 +352,15 @@ func (c *Client) Stop() error {
 				_ = h.transfer.Abort(false)
 			}
 		}
+		// snapshotState() deliberately drops aborted transfers that carry no
+		// resumable bytes (a cancelled empty task must not resurrect), but
+		// keeps aborted transfers that still hold a piece bitmap. Saving here
+		// therefore preserves progress on Ctrl+C without reviving cancelled
+		// downloads (docs/27 §14). The write must happen after Abort so a
+		// transfer aborted in flight is reflected in the state.
+		if c.stateStore != nil {
+			err = c.SaveState("")
+		}
 		if c.started {
 			close(c.stopCh)
 			if tracker := c.GetDHTTracker(); tracker != nil {
@@ -369,9 +378,6 @@ func (c *Client) Stop() error {
 			}
 			c.session.DisconnectFrom()
 			c.session.CloseListener()
-		}
-		if c.stateStore != nil {
-			err = c.SaveState("")
 		}
 	})
 	return err

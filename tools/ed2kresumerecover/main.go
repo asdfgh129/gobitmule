@@ -1,102 +1,58 @@
-// Command ed2kresumerecover rescans an eD2k part file against the piece hashes
-// already stored in the engine resume state, and (with -apply) restores the
-// verified-piece bitmap. It is a repair tool for resumes that were discarded
-// by an earlier path bug; it never marks a piece that does not hash-match.
+// Command ed2kresumerecover rescans an eD2k part file and restores the
+// verified-piece bitmap in the engine resume JSON. It is a repair tool for
+// resumes that lost their transfer record; it never marks a piece whose data
+// on disk cannot be accounted for.
+//
+// Modes mirror the startup self-heal path in the eD2k transport:
+//   - resume still has expected hashes: a piece is marked only when its on-disk
+//     MD4 matches the stored hash (authoritative).
+//   - hashes were lost: -size is required (full file size from the ed2k link)
+//     and a fully-present piece is re-derived from its own bytes, which is the
+//     eD2k piece hash definition. A trailing partial piece is never marked.
+//
+// Run with the daemon STOPPED; otherwise autosave overwrites the repaired
+// resume file within 10 seconds.
 package main
 
 import (
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
-	goed2k "github.com/asdfgh129/gobitmule/internal/ed2k"
 	"github.com/asdfgh129/gobitmule/internal/ed2k/protocol"
+	ed2ktransport "github.com/asdfgh129/gobitmule/internal/transport/ed2k"
 )
 
 func main() {
 	statePath := flag.String("state", "", "engine resume JSON (ed2k-resume/<hash>.json)")
 	target := flag.String("target", "", "part file to rescan")
+	size := flag.Int64("size", 0, "full file size from the ed2k link (required when resume hashes are lost)")
 	apply := flag.Bool("apply", false, "write recovered bitmap back to the resume JSON")
 	flag.Parse()
 	if *statePath == "" || *target == "" {
-		fmt.Fprintln(os.Stderr, "usage: ed2kresumerecover -state <resume.json> -target <part-file> [-apply]")
+		fmt.Fprintln(os.Stderr, "usage: ed2kresumerecover -state <resume.json> -target <part-file> [-size <full-size>] [-apply]")
 		os.Exit(2)
 	}
 
-	store := goed2k.NewFileClientStateStore(*statePath)
-	state, err := store.Load()
-	if err != nil {
-		panic(err)
-	}
-	var tr *goed2k.ClientTransferState
-	for i := range state.Transfers {
-		if filepath.Clean(state.Transfers[i].TargetPath) == filepath.Clean(*target) {
-			tr = &state.Transfers[i]
-			break
-		}
-	}
-	if tr == nil || tr.ResumeData == nil || len(tr.ResumeData.Hashes) == 0 {
-		fmt.Fprintln(os.Stderr, "no matching transfer with piece hashes in the resume state")
+	base := strings.TrimSuffix(strings.ToLower(filepath.Base(*statePath)), ".json")
+	fileHash, hashErr := protocol.HashFromString(base)
+	if hashErr != nil {
+		fmt.Fprintf(os.Stderr, "cannot derive file hash from resume file name %q\n", base)
 		os.Exit(1)
 	}
-	rd := tr.ResumeData
-	pieces := rd.Pieces.Len()
-	if pieces > len(rd.Hashes) {
-		pieces = len(rd.Hashes)
-	}
 
-	f, err := os.Open(*target)
+	res, err := ed2ktransport.RebuildResumeFromDisk(*statePath, *target, *size,
+		fileHash, *apply, nil)
 	if err != nil {
-		panic(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	defer f.Close()
-	buf := make([]byte, goed2k.PieceSize)
-	matched := make([]int, 0, pieces)
-	for i := 0; i < pieces; i++ {
-		n, readErr := io.ReadFull(f, buf)
-		if n == 0 {
-			break
-		}
-		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-			panic(readErr)
-		}
-		h, hashErr := protocol.HashFromData(buf[:n])
-		if hashErr != nil {
-			panic(hashErr)
-		}
-		if h.Equal(rd.Hashes[i]) {
-			matched = append(matched, i)
-		}
-		if readErr == io.ErrUnexpectedEOF {
-			break
-		}
-	}
-	st, _ := os.Stat(*target)
-	fmt.Printf("file=%s size=%d pieces=%d hashMatched=%d bytesRecoverable=%d\n",
-		*target, st.Size(), pieces, len(matched), int64(len(matched))*goed2k.PieceSize)
-	fmt.Printf("matchedIndexes=%v\n", matched)
-
-	if *apply {
-		done := make(map[int]bool, len(matched))
-		for _, i := range matched {
-			rd.Pieces.SetBit(i)
-			done[i] = true
-		}
-		// Partial blocks belonging to a now-verified piece must not be
-		// replayed over it during restore.
-		kept := rd.DownloadedBlocks[:0]
-		for _, b := range rd.DownloadedBlocks {
-			if !done[b.PieceIndex] {
-				kept = append(kept, b)
-			}
-		}
-		rd.DownloadedBlocks = kept
-		if err := store.Save(state); err != nil {
-			panic(err)
-		}
-		fmt.Printf("applied: verified pieces=%d/%d, partial blocks kept=%d\n",
-			rd.Pieces.Count(), rd.Pieces.Len(), len(rd.DownloadedBlocks))
+	fmt.Printf("file=%s onDisk=%d fullSize=%d pieces=%d matched=%d bytesRecoverable=%d mode=%s\n",
+		*target, res.OnDisk, res.FullSize, res.Matched, res.Matched, res.BytesRecovered, res.Mode)
+	fmt.Printf("matchedIndexes=%v\n", res.MatchedIndexes)
+	if !*apply {
+		fmt.Println("dry run: pass -apply to write the bitmap back")
 	}
 }

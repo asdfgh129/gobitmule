@@ -221,9 +221,16 @@ func (c *Client) snapshotState() (*ClientState, error) {
 		state.DHT = tracker.SnapshotState()
 	}
 	for _, handle := range handles {
-		if !handle.IsValid() || handle.transfer.IsAborted() {
-			// An aborted transfer is a cancelled task, not resumable work.
-			// Persisting it would resurrect a cancelled download on restart.
+		if !handle.IsValid() {
+			continue
+		}
+		rd := handle.GetResumeData()
+		if handle.transfer.IsAborted() && !hasResumableProgress(rd) {
+			// An aborted transfer with nothing downloaded is a cancelled
+			// task, not resumable work: persisting it would resurrect a
+			// cancelled download on restart. Aborted transfers that DO carry
+			// a bitmap are kept — Client.Stop() aborts every transfer on
+			// process exit, and dropping them was the "reset to zero" bug.
 			continue
 		}
 		path := handle.GetFilePath()
@@ -237,10 +244,30 @@ func (c *Client) snapshotState() (*ClientState, error) {
 			TargetPath: path,
 			Paused:     handle.IsPaused(),
 			UploadPrio: handle.transfer.UploadPriority(),
-			ResumeData: handle.GetResumeData(),
+			ResumeData: rd,
 		})
 	}
 	return state, nil
+}
+
+// hasResumableProgress reports whether a resume snapshot contains bytes that
+// would be lost if the record were dropped. Empty transfers are excluded so
+// cancelling a task before it downloaded anything does not resurrect it, while
+// graceful shutdown keeps every piece already written to the .part file.
+func hasResumableProgress(rd *protocol.TransferResumeData) bool {
+	if rd == nil {
+		return false
+	}
+	if len(rd.DownloadedBlocks) > 0 {
+		return true
+	}
+	// Pieces is a value type (protocol.BitField); its zero value has Len()==0.
+	for i := 0; i < rd.Pieces.Len(); i++ {
+		if rd.Pieces.GetBit(i) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) applyState(state *ClientState) error {

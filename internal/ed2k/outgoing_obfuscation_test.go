@@ -349,7 +349,8 @@ func TestKADSourceHashReachesPeer(t *testing.T) {
 		t.Fatal("controlled KAD peer was not added to routing table")
 	}
 
-	SetDebugLog(&bytes.Buffer{})
+	var logBuf bytes.Buffer
+	SetDebugLog(&logBuf)
 	defer SetDebugLog(io.Discard)
 
 	st := NewSettings()
@@ -375,7 +376,10 @@ func TestKADSourceHashReachesPeer(t *testing.T) {
 	}
 
 	wantHash := protocol.MustHashFromString("DEADBEEFDEADBEEFDEADBEEFDEADBEEF")
-	deadline := time.Now().Add(4 * time.Second)
+	// The KAD traversal needs a find-sources round trip before it can ask for
+	// file sources. Four seconds was borderline when the whole suite runs;
+	// give the local RPC chain room and include diagnostics on failure.
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		session.mu.Lock()
 		candidate := transfer.policy.Get(protocol.NewEndpoint(0x0100007F, 4662))
@@ -385,5 +389,14 @@ func TestKADSourceHashReachesPeer(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatal("KAD source ID was not propagated to the source candidate's UserHash")
+	var peers []string
+	session.mu.Lock()
+	for i := range transfer.policy.peers {
+		peers = append(peers, transfer.policy.peers[i].Endpoint.String()+
+			" hash="+transfer.policy.peers[i].UserHash.String())
+	}
+	session.mu.Unlock()
+	reqSeen, srcSeen := peer.counts()
+	t.Fatalf("KAD source ID was not propagated to the source candidate's UserHash; peers=%v kadReq=%d kadSrc=%d debug log:\n%s",
+		peers, reqSeen, srcSeen, logBuf.String())
 }

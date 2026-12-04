@@ -413,12 +413,36 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 	if d.cfg.StateDir != "" {
 		if se, ok := eng.(statefulEngine); ok {
 			statePath := filepath.Join(d.cfg.StateDir, strings.ToLower(r.Identity.ED2KFileHash)+".json")
+			partPath := filepath.Join(d.cfg.OutputDir, name)
 			// A piece bitmap is only meaningful for the file it was written
 			// into. A task recreated with another output dir (or after the
 			// file was removed) would "resume" as complete against an empty
 			// file and fail with "ed2k read truncated at 0".
-			dropStaleTransferResume(statePath, r.Identity.ED2KFileHash,
-				filepath.Join(d.cfg.OutputDir, name), size, d.cfg.Logger)
+			dropStaleTransferResume(statePath, r.Identity.ED2KFileHash, partPath, size, d.cfg.Logger)
+			// Self-heal: if a bug/crash left the resume bitmap empty while the .part
+			// file still holds downloaded bytes, rebuild the index from the data
+			// BEFORE LoadState reads it. A healthy bitmap is left untouched, so a
+			// normal launch never pays a disk scan. The link's full size and hash
+			// make rebuild possible even when the whole transfer record was lost.
+			if missing, merr := ResumeBitmapMissing(statePath, partPath); merr != nil {
+				if d.cfg.Logger != nil {
+					d.cfg.Logger.Warn("ed2k resume bitmap check failed", "path", statePath, "error", merr)
+				}
+			} else if missing {
+				fileHash, herr := protocol.HashFromString(r.Identity.ED2KFileHash)
+				if herr == nil {
+					if repaired, rerr := RebuildResumeFromDisk(statePath, partPath, size,
+						fileHash, true, d.cfg.Logger); rerr != nil {
+						if d.cfg.Logger != nil {
+							d.cfg.Logger.Warn("ed2k resume self-heal failed; starting from zero",
+								"path", statePath, "error", rerr)
+						}
+					} else if d.cfg.Logger != nil && repaired.Changed {
+						d.cfg.Logger.Info("ed2k resume self-healed from disk",
+							"file", name, "pieces", repaired.Matched, "bytes", repaired.BytesRecovered)
+					}
+				}
+			}
 			se.SetStatePath(statePath)
 			if lerr := se.LoadState(""); lerr != nil && d.cfg.Logger != nil {
 				d.cfg.Logger.Warn("ed2k resume state load failed; starting from zero",

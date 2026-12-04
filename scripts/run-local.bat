@@ -8,7 +8,15 @@ cd /d "%ROOT%"
 if not exist "dist\udd-local.exe" goto :missing
 if not exist "config.yaml" goto :missing_config
 
-dist\udd-local.exe --config config.yaml --listen 127.0.0.1:50196 --open-browser=false --log-level debug
+REM Output stays on the console by default. To keep a full debug log for
+REM resume/credit regressions, set UDD_LOG_FILE first, for example:
+REM   set UDD_LOG_FILE=dist\udd-local-run.log
+if defined UDD_LOG_FILE (
+  echo Logging daemon output to %UDD_LOG_FILE%
+  dist\udd-local.exe --config config.yaml --listen 127.0.0.1:50196 --open-browser=false --log-level debug > "%UDD_LOG_FILE%" 2>&1
+) else (
+  dist\udd-local.exe --config config.yaml --listen 127.0.0.1:50196 --open-browser=false --log-level debug
+)
 exit /b %errorlevel%
 
 :missing
