@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ type harness struct {
 	dir    string
 	data   []byte
 	events *core.EventBus
+	seq    uint64 // unique query per synthetic add: dedupe must not merge fixtures
 }
 
 func newHarness(t *testing.T, size int) *harness {
@@ -81,8 +84,10 @@ func (h *harness) add(t *testing.T, opt core.TaskOptions) core.TaskID {
 	if opt.ChunkSize == 0 {
 		opt.ChunkSize = 64 << 10
 	}
+	raw := h.srv.URL + "/payload.bin?token=SECRET&fixture=" +
+		strconv.FormatUint(atomic.AddUint64(&h.seq, 1), 10)
 	id, err := h.s.Create(context.Background(),
-		core.Input{Raw: h.srv.URL + "/payload.bin?token=SECRET", Kind: core.InputURL}, opt)
+		core.Input{Raw: raw, Kind: core.InputURL}, opt)
 	if err != nil {
 		t.Fatal(err)
 	}

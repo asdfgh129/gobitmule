@@ -168,6 +168,7 @@ export interface CreatedTask {
 export interface BatchResult {
   ids: string[]
   count: number
+  duplicates?: number
 }
 
 export interface Stats {

@@ -11,6 +11,10 @@ type Input struct {
 	Raw           string        `json:"raw"`
 	Kind          InputKind     `json:"kind"`
 	CredentialRef CredentialRef `json:"credentialRef,omitempty"`
+	// Force bypasses add-time duplicate detection. It is never persisted and
+	// must be set explicitly by the caller (REST `force`, CLI `--force`) for
+	// intentional parallel downloads to different directories.
+	Force bool `json:"force,omitempty"`
 }
 
 // ParseInput performs the FR-RSV-02 classification. It never performs network

@@ -235,6 +235,14 @@ POST /api/v1/tasks
 }
 ```
 
+**添加时去重（2026-12-04）**：同一下载源（磁力/BT 按 infohash、eD2k 按文件 hash、
+其余按规范化 URL）只会有一个任务。`POST /api/v1/tasks` 命中已有任务时返回 `200`
+而不是 `201`，body 复用已有任务并带 `"idempotent": true, "duplicate": true`；
+`POST /api/v1/tasks/batch` 复用已有 id，并在响应中返回 `duplicates` 计数。
+确需并行下载到不同目录时显式传 `"force": true`（CLI 为 `--force`）。
+去重键不联网计算，且 URL 只落 SHA-256，不落凭据；旧任务在启动恢复时回填键。
+已 `Canceled` 的任务不参与去重，可以重新添加为一条新任务。
+
 **任务详情关键字段**：`state, bytesDone/Total, speed, eta, connections, bitfield(hex), numPieces, pieceLength, files[], peers[], trackers[], selectedFiles, followedBy, belongsTo`。后六个字段为使 L1 facade 可直接映射而预留（见 §5）。
 
 > **P0 响应差异**：创建任务返回 `{id, state, createdAt}`（`201`），不含上例中的 `resource` 预览字段；`Resource` 需通过 `GET /tasks/{id}` 或 `POST /resolve` 获取。P0 的 `peers[]` / `trackers[]` 为空（BT/eD2k 引擎属 P1+）。`bitfield` 按 `06` §10 的 `ceil(numPieces/8)` 字节规则生成。上述差异登记在 [ADR-0020](adr/ADR-0020-P0实现基线与范围声明.md)，P1 补齐前不视为接口破坏。
@@ -373,6 +381,7 @@ udctl daemon [--config <file>] [--listen 127.0.0.1:0] [--insecure-plugins]
 | `E_RESOLVE_SSRF_BLOCKED` | 403 | SSRF Guard 拒绝 | 否 |
 | `E_CAPABILITY_UNAVAILABLE` | 503 | 所需 sidecar/插件不可用 | 否（降级） |
 | `E_TASK_NOT_FOUND` | 404 | 任务不存在 | 否 |
+| `E_TASK_DUPLICATE` | 409 | 下载源已存在任务（REST 添加接口映射为 200 + `idempotent`） | 否 |
 | `E_ILLEGAL_TRANSITION` | 409 | 非法状态迁移 | 否 |
 | `E_STORAGE_FULL` | 507 | 空间不足 | 否 |
 | `E_CHECKSUM_MISMATCH` | 422 | 校验失败 | 是（重下分片） |

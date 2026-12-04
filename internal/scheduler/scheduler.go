@@ -17,6 +17,7 @@ import (
 
 	"github.com/asdfgh129/gobitmule/internal/config"
 	"github.com/asdfgh129/gobitmule/internal/core"
+	"github.com/asdfgh129/gobitmule/internal/dedupe"
 	"github.com/asdfgh129/gobitmule/internal/postproc"
 	"github.com/asdfgh129/gobitmule/internal/resolve"
 	"github.com/asdfgh129/gobitmule/internal/security"
@@ -280,6 +281,31 @@ func (s *Scheduler) Create(ctx context.Context, in core.Input, opt core.TaskOpti
 	if opt.PostProcess == "" {
 		opt.PostProcess = "none"
 	}
+	// Serialise check + insert so two concurrent adds of the same source cannot
+	// both pass the lookup. The persisted key (task_options) survives restarts.
+	s.mu.Lock()
+	locked := true
+	unlock := func() {
+		if locked {
+			s.mu.Unlock()
+			locked = false
+		}
+	}
+	defer unlock()
+
+	key := ""
+	if !in.Force {
+		key = dedupe.Key(in)
+		if key != "" {
+			existing, ok, err := s.st.FindTaskByDedupeKey(ctx, key)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				return "", core.ErrDuplicateTask(existing)
+			}
+		}
+	}
 	now := time.Now().UnixMilli()
 	t := &core.Task{
 		ID: core.NewID(), State: core.StatePending,
@@ -289,11 +315,15 @@ func (s *Scheduler) Create(ctx context.Context, in core.Input, opt core.TaskOpti
 	if err := s.st.InsertTask(ctx, t); err != nil {
 		return "", err
 	}
+	if key != "" {
+		if err := s.st.SetOption(ctx, t.ID, "dedupeKey", key); err != nil {
+			return "", err
+		}
+	}
 	// Keep the unredacted input in memory for this process only. After a restart
 	// the redacted copy is used (documented P0 limitation, docs/06 §6).
-	s.mu.Lock()
 	s.inputs[t.ID] = in.Raw
-	s.mu.Unlock()
+	unlock()
 	s.emit(ctx, core.Event{Type: core.EventTaskCreated, TaskID: t.ID,
 		Payload: map[string]any{"state": string(t.State), "kind": string(t.InputKind)}})
 	s.enqueue(t.ID)
@@ -610,10 +640,40 @@ func (s *Scheduler) Recover(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Rows created before dedupe shipped have no key. Backfill them from the
+	// persisted (redacted) input so a re-add of the same magnet/ed2k source is
+	// recognised as a duplicate instead of starting a parallel worker.
+	s.backfillDedupeKeys(ctx)
 	for _, id := range ids {
 		s.enqueue(id)
 	}
 	return len(ids), nil
+}
+
+func (s *Scheduler) backfillDedupeKeys(ctx context.Context) {
+	tasks, err := s.st.AllTasksForDedupe(ctx)
+	if err != nil {
+		s.log.Warn("backfill dedupe keys: list tasks", "error", err)
+		return
+	}
+	for _, t := range tasks {
+		existing, err := s.st.Option(ctx, t.ID, "dedupeKey")
+		if err != nil || existing != "" {
+			continue
+		}
+		// A redacted URL cannot be mapped back to the original credentialed
+		// source; skip it rather than grouping distinct passkeys together.
+		if strings.Contains(t.Input, "=***") {
+			continue
+		}
+		key := dedupe.Key(core.Input{Raw: t.Input, Kind: t.InputKind})
+		if key == "" {
+			continue
+		}
+		if err := s.st.SetOption(ctx, t.ID, "dedupeKey", key); err != nil {
+			s.log.Warn("backfill dedupe keys: set option", "task", t.ID, "error", err)
+		}
+	}
 }
 
 func (s *Scheduler) Capabilities() core.Capabilities {

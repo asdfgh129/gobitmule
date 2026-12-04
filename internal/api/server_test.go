@@ -26,6 +26,9 @@ type fakeControl struct {
 	// used to exercise the bounded Resource preview of POST /tasks.
 	resolveOn int
 	gets      int
+	// dupID, when set, makes every Create report this existing task instead of
+	// inserting a new one, simulating the scheduler's content-level dedupe.
+	dupID core.TaskID
 }
 
 func newFakeControl() *fakeControl {
@@ -40,6 +43,12 @@ func (f *fakeControl) note(name string) {
 
 func (f *fakeControl) Create(_ context.Context, in core.Input, opt core.TaskOptions) (core.TaskID, error) {
 	f.note("create")
+	f.mu.Lock()
+	dupID := f.dupID
+	f.mu.Unlock()
+	if dupID != "" {
+		return "", core.ErrDuplicateTask(dupID)
+	}
 	id := core.NewID()
 	f.mu.Lock()
 	f.tasks[id] = &core.TaskDetail{Task: core.Task{ID: id, State: core.StatePending,
@@ -268,6 +277,42 @@ func TestIdempotencyKey(t *testing.T) {
 	code, second := req()
 	if code != 200 || second["id"] != first["id"] || second["idempotent"] != true {
 		t.Fatalf("idempotency broken: %d %v", code, second)
+	}
+}
+
+func TestDuplicateTaskReturnsExistingTask(t *testing.T) {
+	ts, _, ctl := newTestServer(t)
+	body := `{"input":"magnet:?xt=urn:btih:342c684e7e01a970cf2026a80e6884fd9da13e57"}`
+	code, first := request(t, "POST", ts.URL+"/api/v1/tasks", body)
+	if code != http.StatusCreated {
+		t.Fatalf("first create: %d %v", code, first)
+	}
+	ctl.mu.Lock()
+	ctl.dupID = core.TaskID(first["id"].(string))
+	ctl.mu.Unlock()
+
+	code, second := request(t, "POST", ts.URL+"/api/v1/tasks", body)
+	if code != http.StatusOK || second["id"] != first["id"] {
+		t.Fatalf("duplicate create: %d %v", code, second)
+	}
+	if second["idempotent"] != true || second["duplicate"] != true {
+		t.Fatalf("duplicate flags missing: %v", second)
+	}
+}
+
+func TestBatchReportsDuplicates(t *testing.T) {
+	ts, _, ctl := newTestServer(t)
+	ctl.mu.Lock()
+	ctl.dupID = core.TaskID("01EXISTINGTASK0000000000000")
+	ctl.mu.Unlock()
+	// The fake control has no row for that id; the batch path only needs the id.
+	code, body := request(t, "POST", ts.URL+"/api/v1/tasks/batch",
+		`{"inputs":["https://x/a","https://x/b"],"action":"add"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("batch create: %d %v", code, body)
+	}
+	if body["duplicates"] != float64(2) || body["count"] != float64(2) {
+		t.Fatalf("batch duplicate counters: %v", body)
 	}
 }
 

@@ -10,6 +10,43 @@ import (
 	"github.com/asdfgh129/gobitmule/internal/security"
 )
 
+// FindTaskByDedupeKey returns the oldest task persisted for a content key.
+// The key lives in task_options so the dedupe feature needs no schema
+// migration; older rows simply have no key and are backfilled on recovery.
+func (s *Store) FindTaskByDedupeKey(ctx context.Context, key string) (core.TaskID, bool, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT o.task_id FROM task_options o
+		JOIN tasks t ON t.id=o.task_id
+		WHERE o.key='dedupeKey' AND o.value=? AND t.state<>'Canceled'
+		ORDER BY t.created_at ASC, t.id ASC LIMIT 1`, key).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return core.TaskID(id), true, nil
+}
+
+// AllTasksForDedupe lists just the fields needed to backfill dedupe keys on
+// restart. Unlike ListTasks it has no 200-row page cap.
+func (s *Store) AllTasksForDedupe(ctx context.Context) ([]*core.Task, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,input,input_kind FROM tasks ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*core.Task
+	for rows.Next() {
+		t := &core.Task{}
+		if err := rows.Scan(&t.ID, &t.Input, &t.InputKind); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 // InsertTask persists Task + its options in one transaction (Create -> Pending).
 func (s *Store) InsertTask(ctx context.Context, t *core.Task) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {

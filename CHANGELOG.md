@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RebuildResumeFromDisk` / `ResumeBitmapMissing`（`internal/transport/ed2k`）同时供
   启动自愈和 `ed2kresumerecover` 工具使用；完整文件时校验重建 hashset 与文件 hash
   一致，不一致则 fail-closed。新增 3 个单元测试。
+- **添加任务时按下载源去重（2026-12-04）**：同一磁力/BT（infohash，忽略 `tr=`、
+  `dn=` 与大小写）、同一 eD2k 文件（hash）或同一规范化 URL 不再并行创建多个任务。
+  新增 `internal/dedupe` 纯离线键生成（URL 只落 SHA-256，不落 passkey），
+  去重键写入 `task_options(dedupeKey)`，启动恢复时回填旧任务；调度器在插入前
+  加锁查重，命中返回 `E_TASK_DUPLICATE` + 已有任务 id。REST 复用 200 +
+  `idempotent:true, duplicate:true` 形态，批量接口返回 `duplicates` 计数；
+  CLI/Web 同步提示。已取消任务不参与去重，可重新添加；确需并行下载时传
+  `force: true` / `--force`。
 
 ### Fixed
 - **修复 Ctrl+C / 暂停后进度清零（2026-12-03）**：`Client.Stop()` 原先把所有 transfer

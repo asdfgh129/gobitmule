@@ -90,7 +90,8 @@ async function submit(): Promise<void> {
   try {
     if (isBatch.value) {
       const result = await rpc.tasks.batch(lines.value, cleanOptions())
-      ui.success(`已加入 ${result.count} 个任务`)
+      const dup = result.duplicates ?? 0
+      ui.success(dup ? `已加入 ${result.count} 个任务（${dup} 个重复，沿用已有任务）` : `已加入 ${result.count} 个任务`)
     } else {
       const result = await rpc.tasks.create(lines.value[0], cleanOptions(), '', 1200)
       ui.success(result.idempotent ? '该任务已存在' : '任务已创建')

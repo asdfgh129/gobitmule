@@ -252,6 +252,8 @@ type createRequest struct {
 	Input         string             `json:"input"`
 	Options       core.TaskOptions   `json:"options"`
 	CredentialRef core.CredentialRef `json:"credentialRef"`
+	// Force explicitly bypasses content-based duplicate detection.
+	Force bool `json:"force,omitempty"`
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -274,6 +276,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		in.CredentialRef = req.CredentialRef
 		req.Options.CredentialRef = req.CredentialRef
 	}
+	in.Force = req.Force
 	if err := validateTaskOptions(req.Options); err != nil {
 		writeError(w, err)
 		return
@@ -291,6 +294,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := s.ctl.Create(r.Context(), in, req.Options)
 	if err != nil {
+		if existing, ok := core.DuplicateTaskID(err); ok {
+			// Same wire shape as the Idempotency-Key hit so clients do not need
+			// a second code path: point at the one task that owns the source.
+			body := s.createdTaskBody(r.Context(), existing, 0,
+				map[string]any{"idempotent": true, "duplicate": true})
+			writeJSON(w, http.StatusOK, body)
+			return
+		}
 		writeError(w, err)
 		return
 	}
@@ -415,6 +426,7 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 		Action string           `json:"action"`
 		IDs    []core.TaskID    `json:"ids"`
 		Option core.TaskOptions `json:"options"`
+		Force  bool             `json:"force,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
@@ -425,16 +437,25 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ids := make([]core.TaskID, 0, len(req.Inputs)+len(req.IDs))
+	duplicates := 0
 	for _, raw := range req.Inputs {
 		in, err := core.ParseInput(raw)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
+		in.Force = req.Force
 		id, err := s.ctl.Create(r.Context(), in, req.Option)
 		if err != nil {
-			writeError(w, err)
-			return
+			if existing, ok := core.DuplicateTaskID(err); ok {
+				// Reuse the existing task id instead of silently dropping the
+				// input; callers can show "N duplicate(s)" from the response.
+				id = existing
+				duplicates++
+			} else {
+				writeError(w, err)
+				return
+			}
 		}
 		ids = append(ids, id)
 	}
@@ -449,7 +470,9 @@ func (s *Server) batchTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		ids = append(ids, id)
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"ids": ids, "count": len(ids)})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ids": ids, "count": len(ids), "duplicates": duplicates,
+	})
 }
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {

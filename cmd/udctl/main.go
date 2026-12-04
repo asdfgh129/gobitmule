@@ -204,19 +204,21 @@ func (c *cli) add(args []string) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	var dir, limit, out, post string
 	var conn int
+	var force bool
 	fs.StringVar(&dir, "dir", "", "output directory")
 	fs.StringVar(&limit, "limit", "", "per-task rate, e.g. 2MiB/s")
 	fs.StringVar(&out, "out", "", "output filename")
 	fs.StringVar(&post, "post-process", "none", "postprocessor name")
 	fs.IntVar(&conn, "conn", 0, "max connections")
+	fs.BoolVar(&force, "force", false, "allow a parallel task for an already-known download source")
 	if err := fs.Parse(reorderFlags(args)); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("用法: udctl add <input> [--dir] [--limit] [--conn] [--out] [--post-process]")
+		return fmt.Errorf("用法: udctl add <input> [--dir] [--limit] [--conn] [--out] [--post-process] [--force]")
 	}
 	body := map[string]any{
-		"input": fs.Arg(0),
+		"input": fs.Arg(0), "force": force,
 		"options": map[string]any{
 			"dir": dir, "maxDownloadLimit": limit, "maxConnections": conn,
 			"out": out, "postProcess": post,
@@ -227,11 +229,16 @@ func (c *cli) add(args []string) error {
 		return err
 	}
 	var created struct {
-		ID string `json:"id"`
+		ID         string `json:"id"`
+		Idempotent bool   `json:"idempotent"`
 	}
 	_ = json.Unmarshal(data, &created)
 	if created.ID != "" && !rawJSON {
-		fmt.Println("任务已创建:", created.ID)
+		if created.Idempotent {
+			fmt.Println("任务已存在:", created.ID)
+		} else {
+			fmt.Println("任务已创建:", created.ID)
+		}
 	}
 	return output(data)
 }

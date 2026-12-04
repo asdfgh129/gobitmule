@@ -37,13 +37,17 @@ const (
 	E_RESOLVE_SSRF_BLOCKED   = "E_RESOLVE_SSRF_BLOCKED"
 	E_CAPABILITY_UNAVAILABLE = "E_CAPABILITY_UNAVAILABLE"
 	E_TASK_NOT_FOUND         = "E_TASK_NOT_FOUND"
-	E_ILLEGAL_TRANSITION     = "E_ILLEGAL_TRANSITION"
-	E_STORAGE_FULL           = "E_STORAGE_FULL"
-	E_CHECKSUM_MISMATCH      = "E_CHECKSUM_MISMATCH"
-	E_TRANSIENT_NETWORK      = "E_TRANSIENT_NETWORK"
-	E_FLOOD_WAIT             = "E_FLOOD_WAIT"
-	E_POSTPROCESS_FAILED     = "E_POSTPROCESS_FAILED"
-	E_INTERNAL               = "E_INTERNAL"
+	// E_TASK_DUPLICATE reports an add-time content match (same infohash, ed2k
+	// hash or canonical source URL). REST maps it to 200 + idempotent:true so
+	// clients can keep using the existing task instead of a second worker.
+	E_TASK_DUPLICATE     = "E_TASK_DUPLICATE"
+	E_ILLEGAL_TRANSITION = "E_ILLEGAL_TRANSITION"
+	E_STORAGE_FULL       = "E_STORAGE_FULL"
+	E_CHECKSUM_MISMATCH  = "E_CHECKSUM_MISMATCH"
+	E_TRANSIENT_NETWORK  = "E_TRANSIENT_NETWORK"
+	E_FLOOD_WAIT         = "E_FLOOD_WAIT"
+	E_POSTPROCESS_FAILED = "E_POSTPROCESS_FAILED"
+	E_INTERNAL           = "E_INTERNAL"
 )
 
 type errorSpec struct {
@@ -58,6 +62,7 @@ var errorSpecs = map[string]errorSpec{
 	E_RESOLVE_SSRF_BLOCKED:   {403, false, KindSecurity},
 	E_CAPABILITY_UNAVAILABLE: {503, false, KindCapability},
 	E_TASK_NOT_FOUND:         {404, false, KindPermanent},
+	E_TASK_DUPLICATE:         {409, false, KindPermanent},
 	E_ILLEGAL_TRANSITION:     {409, false, KindPermanent},
 	E_STORAGE_FULL:           {507, false, KindPermanent},
 	E_CHECKSUM_MISMATCH:      {422, true, KindSecurity},
@@ -133,4 +138,24 @@ func AsError(err error) *Error {
 func IsRetryable(err error) bool {
 	e := AsError(err)
 	return e != nil && e.Retryable
+}
+
+// ErrDuplicateTask builds the add-time duplicate error. Only the existing task
+// id is attached: never the submitted URL, which may carry a passkey.
+func ErrDuplicateTask(existing TaskID) *Error {
+	return Err(E_TASK_DUPLICATE, "该下载源已存在任务").WithDetail("existingId", string(existing))
+}
+
+// DuplicateTaskID extracts the existing task id from an add-time duplicate
+// error. Other errors return ("", false).
+func DuplicateTaskID(err error) (TaskID, bool) {
+	e := AsError(err)
+	if e == nil || e.Code != E_TASK_DUPLICATE {
+		return "", false
+	}
+	id, ok := e.Details["existingId"].(string)
+	if !ok || id == "" {
+		return "", false
+	}
+	return TaskID(id), true
 }
