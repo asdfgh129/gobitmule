@@ -29,23 +29,19 @@ REM package.json's build script calls `npm run typecheck` recursively, so the
 REM npm/node directory must also be on PATH, not just NPM_CMD.
 for %%D in ("%NPM_CMD%") do set "PATH=%%~dpD;%PATH%"
 
-echo [1/4] Build embedded Web UI (internal/api/ui/index.html)
+echo [1/3] Build embedded Web UI (internal/api/ui/index.html)
 cd /d "%ROOT%\web"
 if exist "%ROOT%\internal\api\ui" rmdir /S /Q "%ROOT%\internal\api\ui"
 call "%NPM_CMD%" run build
 if errorlevel 1 goto :fail
 
-echo [2/4] Build dist\udd-local.exe
+echo [2/3] Build dist\GoBitMule.exe (daemon + CLI in one binary)
 cd /d "%ROOT%"
-go build -buildvcs=false -o "dist\udd-local.exe" ".\cmd\udd"
+go build -buildvcs=false -o "dist\GoBitMule.exe" ".\cmd\gobitmule"
 if errorlevel 1 goto :fail
 
-echo [3/4] Build dist\udctl-local.exe
-go build -buildvcs=false -o "dist\udctl-local.exe" ".\cmd\udctl"
-if errorlevel 1 goto :fail
-
-echo [4/4] Smoke check
-"dist\udctl-local.exe" version
+echo [3/3] Smoke check
+"dist\GoBitMule.exe" version
 if errorlevel 1 goto :fail
 
 echo BUILD_OK

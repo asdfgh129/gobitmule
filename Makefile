@@ -57,11 +57,9 @@ build:
 	  os=$${p%/*}; arch=$${p#*/}; ext=""; if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
 	  echo "  build $$os/$$arch"; \
 	  GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" \
-	    -o $(DIST)/udd-$$os-$$arch$$ext ./cmd/udd; \
-	  GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" \
-	    -o $(DIST)/udctl-$$os-$$arch$$ext ./cmd/udctl; \
+	    -o $(DIST)/GoBitMule-$$os-$$arch$$ext ./cmd/gobitmule; \
 	done
-	@echo "  CGO_ENABLED=0 six-platform build OK"
+	@echo "  CGO_ENABLED=0 six-platform single-binary build OK"
 
 docs:
 	$(PYTHON) tools/build_docs.py

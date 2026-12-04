@@ -221,13 +221,13 @@ def go_sum_hashes() -> dict[str, str]:
 
 
 def linked_modules() -> tuple[list[dict], str]:
-    bins = sorted(p for p in DIST.glob("udd-*")
+    bins = sorted(p for p in DIST.glob("GoBitMule-*")
                   if p.is_file() and p.suffix not in {".json", ".txt", ".md", ".out"})
     if not bins:
         # Self-contained: one pure-Go binary is enough to read the linked graph.
-        run(["go", "build", "-trimpath", "-o", str(DIST / "udd-darwin-amd64"), "./cmd/udd"], check=True)
-        bins = [DIST / "udd-darwin-amd64"]
-    binary = next((b for b in bins if b.name == "udd-darwin-amd64"), bins[0])
+        run(["go", "build", "-trimpath", "-o", str(DIST / "GoBitMule-darwin-amd64"), "./cmd/gobitmule"], check=True)
+        bins = [DIST / "GoBitMule-darwin-amd64"]
+    binary = next((b for b in bins if b.name == "GoBitMule-darwin-amd64"), bins[0])
     cp = run(["go", "version", "-m", str(binary)], check=True)
     (DIST / "build-metadata.txt").write_text(cp.stdout, encoding="utf-8")
     deps = []
@@ -330,7 +330,7 @@ def build_sbom() -> dict:
 
     # Checksums for every produced binary (docs/12 §8 "SBOM 与 go version -m 一致").
     lines = []
-    for p in sorted(DIST.glob("udd-*")) + sorted(DIST.glob("udctl-*")):
+    for p in sorted(DIST.glob("GoBitMule-*")):
         if p.is_file() and p.suffix not in {".json", ".txt", ".md", ".out"}:
             lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}")
     (DIST / "checksums.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")

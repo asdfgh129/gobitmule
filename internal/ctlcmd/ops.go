@@ -2,7 +2,7 @@
 // (docs/13 §8 升级与迁移, §11 备份与灾难恢复). Unlike the REST commands these
 // run against the LOCAL data directory and REQUIRE the daemon to be stopped —
 // they must therefore be dispatched before any daemon discovery happens.
-package main
+package ctlcmd
 
 import (
 	"context"
@@ -41,7 +41,7 @@ func opsCommand(name string, args []string) error {
 			return err
 		}
 		if fs.NArg() != 1 {
-			return fmt.Errorf("用法: udctl backup <目标目录> [--db <路径>] [--config <文件>]")
+			return fmt.Errorf("用法: %s backup <目标目录> [--db <路径>] [--config <文件>]", ProgramName)
 		}
 		m, err := app.BackupBundle(ctx, opsDBPath(*dbPath), *cfgPath, fs.Arg(0))
 		if err != nil {
@@ -70,7 +70,7 @@ func opsCommand(name string, args []string) error {
 			return err
 		}
 		if fs.NArg() != 1 {
-			return fmt.Errorf("用法: udctl restore <备份目录> [--db <路径>]")
+			return fmt.Errorf("用法: %s restore <备份目录> [--db <路径>]", ProgramName)
 		}
 		r, err := app.RestoreBundle(ctx, fs.Arg(0), opsDBPath(*dbPath))
 		if err != nil {
@@ -98,7 +98,7 @@ func opsCommand(name string, args []string) error {
 			return err
 		}
 		if fs.NArg() != 0 {
-			return fmt.Errorf("用法: udctl migrate [--from N] [--db <路径>]")
+			return fmt.Errorf("用法: %s migrate [--from N] [--db <路径>]", ProgramName)
 		}
 		r, err := app.Migrate(ctx, opsDBPath(*dbPath), *from)
 		if err != nil {

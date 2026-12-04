@@ -267,7 +267,7 @@ POST /api/v1/tasks
 > - 幂等重放（同 `Idempotency-Key`）返回 `200` 且带 `idempotent:true`，同样内嵌 `task`/`resource`，
 >   但不做等待。
 
-## 3. CLI（`udctl`）
+## 3. CLI（`GoBitMule` / `udctl`）
 
 ```
 udctl add <input> [--dir] [--limit] [--conn] [--out] [--select-file] [--no-postprocess]
@@ -284,6 +284,12 @@ udctl plugin list <dir> [--key <file>] [--insecure-plugins]
 udctl daemon [--config <file>] [--listen 127.0.0.1:0] [--insecure-plugins]
 ```
 
+> **2026-12-04 单二进制入口**：日常只需 `GoBitMule`（Windows 为 `GoBitMule.exe`）。
+> 无参数或以 `-` 开头时启动 daemon；`GoBitMule ctl <command>` 或
+> `GoBitMule <command>` 执行上面的 CLI 命令；`GoBitMule daemon [flags]` 显式启动 daemon。
+> `udctl` 入口保留为兼容包装，命令语义不变。两者共用 `internal/ctlcmd` 与
+> `internal/daemoncmd`，不再各自维护一份 flag 解析。
+>
 > **P0 已实现子集**：`add` / `list` / `show` / `pause` / `resume` / `cancel` / `rm` / `resolve` / `capabilities` / `stats` / `health` / `config get|set`。`backup|restore|migrate` 与 `[--select-file]` 选项属 P1+（**2026-11-19 补记：`backup` / `restore` / `migrate` 已按 v0.10 变更落地为离线运维命令；`[--select-file]` 仍未实现**）；`daemon` 子命令已落地。CLI 通过本地发现文件（`$XDG_RUNTIME_DIR/ud/discovery.json` 或用户缓存目录）自动找到随机端口的 daemon，也支持 `--addr` 直连。
 >
 > **P1 WBS 10 插件 CLI（离线）**：`plugin` 走独立离线分支，不连 daemon、不访问网络；
@@ -293,7 +299,7 @@ udctl daemon [--config <file>] [--listen 127.0.0.1:0] [--insecure-plugins]
 > **未实现**；规则包经 `plugins.dir` 在 daemon 侧加载并热更新（见 `08` §10、`13` §7）。
 > `--insecure-plugins` 跳过验签，仅供本地开发且禁止与非回环监听组合。
 >
-> 已修复的用法陷阱：Go `flag` 包遇到首个位置参数即停止解析，导致 `udctl add <url> --conn 4` 的选项被忽略。`cmd/udctl/main.go:reorderFlags` 在 `add` / `list` / `rm` 前把标志重排到位置参数之前，使本文示例写法可用。
+> 已修复的用法陷阱：Go `flag` 包遇到首个位置参数即停止解析，导致 `udctl add <url> --conn 4` 的选项被忽略。`internal/ctlcmd/main.go:reorderFlags` 在 `add` / `list` / `rm` 前把标志重排到位置参数之前，使本文示例写法可用。
 
 ## 4. WebSocket 事件（`/api/v1/events`）
 
@@ -404,8 +410,8 @@ udctl daemon [--config <file>] [--listen 127.0.0.1:0] [--insecure-plugins]
 | §1 幂等键 | `Server.idempotent` 映射 | `TestIdempotencyKey` |
 | §2 REST 端点（L0 全量） | `internal/api/server.go:routes` | `TestRESTContract` |
 | §2 内联凭据头拒绝 | `api.validateTaskOptions` | `TestInlineCredentialHeadersRejected` |
-| §3 CLI 子集 | `cmd/udctl/main.go` | 端到端冒烟（见 `CHANGELOG.md`） |
-| §3 `plugin` 离线子命令（P1 WBS 10） | `cmd/udctl/plugin.go` + `internal/plugin/fixture.go` | `cmd/udctl/plugin_test.go:TestPluginCommandScaffoldLifecycle` / `TestPluginCommandSignVerifyTestList` / `TestPluginCommandUsageErrors`；`internal/plugin/fixture_test.go:TestRunFixtureOfflineReplay` |
+| §3 CLI 子集 | `internal/ctlcmd/`（`cmd/gobitmule` 与 `cmd/udctl` 共用） | 端到端冒烟（见 `CHANGELOG.md`） |
+| §3 `plugin` 离线子命令（P1 WBS 10） | `internal/ctlcmd/plugin.go` + `internal/plugin/fixture.go` | `internal/ctlcmd/plugin_test.go:TestPluginCommandScaffoldLifecycle` / `TestPluginCommandSignVerifyTestList` / `TestPluginCommandUsageErrors`；`internal/plugin/fixture_test.go:TestRunFixtureOfflineReplay` |
 | 独立诊断 CLI（P1 WBS 11，非 L0 契约） | `cmd/udinterop/main.go` + `internal/interop/{suite,cases,httptracker,udptracker}.go` | `internal/interop/*_test.go`；`make interop` → `dist/interop.json` / `dist/INTEROP.md`（CI 运行并上传）。**L4 门禁已于 2026-11-16 双机实验室 `BT-01..BT-14` 14/14 PASS，`release_gate_met: true`**（该结论来自 `make l4-run` 产物，证据见 [`19`](19-L4实验室实测与发布门禁报告.md) 与 `docs/evidence/l4-2026-11-16/`）。**注意不可混用**：CI 内的 `make interop` 无外部配置，仍为 9 PASS + 14 `SKIPPED`、`release_gate_met: false` |
 | L4 前置条件清点 CLI（P1 序 6 续，非 L0 契约） | `cmd/udl4preflight/main.go` + `internal/interop/preflight.go` | `internal/interop/preflight_test.go:TestPreflight*`；`make l4-preflight` → `dist/l4_preflight.json`（`l4_executed=false`、`release_gate_met=false` 硬不变量）。**不是 L4 执行证据**，CI 不运行 |
 | §4 WebSocket 事件 | `internal/api/ws.go` + `core.EventBus` | `TestWebSocketEventDelivery` |

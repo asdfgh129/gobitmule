@@ -79,6 +79,7 @@ GROUPS = [
         "25-goed2k-fork-api-spike.md",
         "26-eD2k-UDP互通验证报告.md",
         "27-eD2k-真实下载实测与续传修复报告.md",
+        "28-eD2k-macOS-LowID实测与缺陷修复报告.md",
     ]),
     ("变更记录", ["@root:CHANGELOG.md"]),
 ]

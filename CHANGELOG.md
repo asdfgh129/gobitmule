@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RebuildResumeFromDisk` / `ResumeBitmapMissing`（`internal/transport/ed2k`）同时供
   启动自愈和 `ed2kresumerecover` 工具使用；完整文件时校验重建 hashset 与文件 hash
   一致，不一致则 fail-closed。新增 3 个单元测试。
+- **合并为单一可执行文件 `GoBitMule`（2026-12-04）**：daemon 与 CLI 不再各自产出
+  `udd-local.exe` / `udctl-local.exe`。新增 `cmd/gobitmule` 单入口：无参数或以 `-`
+  开头启动 daemon，`ctl <command>` / 直接 `<command>` 走 CLI，`daemon` 显式启动 daemon。
+  原 `cmd/udd` / `cmd/udctl` 保留为薄包装，共用新拆出的 `internal/daemoncmd` 与
+  `internal/ctlcmd`，避免 flag 解析重复。`scripts/build-local.bat` 只产出
+  `dist/GoBitMule.exe`，`run-local.bat` / `recover-resume.bat` 同步改名；`make build`
+  六平台各产出 1 个 `GoBitMule-<os>-<arch>[.exe]`，SBOM/checksums 门禁同步。
 - **添加任务时按下载源去重（2026-12-04）**：同一磁力/BT（infohash，忽略 `tr=`、
   `dn=` 与大小写）、同一 eD2k 文件（hash）或同一规范化 URL 不再并行创建多个任务。
   新增 `internal/dedupe` 纯离线键生成（URL 只落 SHA-256，不落 passkey），

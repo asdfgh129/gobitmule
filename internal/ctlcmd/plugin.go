@@ -1,4 +1,4 @@
-package main
+package ctlcmd
 
 import (
 	"bufio"
@@ -17,8 +17,8 @@ import (
 // None of these subcommands need a running daemon or a network connection.
 func pluginCommand(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("用法: udctl plugin <scaffold|keygen|sign|verify|test|list> ...\n" +
-			"运行 `udctl` 查看完整用法")
+		return fmt.Errorf("用法: %s plugin <scaffold|keygen|sign|verify|test|list> ...\n"+
+			"运行 `%s` 查看完整用法", ProgramName, ProgramName)
 	}
 	switch args[0] {
 	case "scaffold":
@@ -40,7 +40,7 @@ func pluginCommand(args []string) error {
 
 func pluginScaffold(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("用法: udctl plugin scaffold <dir>")
+		return fmt.Errorf("用法: %s plugin scaffold <dir>", ProgramName)
 	}
 	dir := args[0]
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -60,13 +60,13 @@ func pluginScaffold(args []string) error {
 		}
 	}
 	fmt.Println("已生成插件骨架:", dir)
-	fmt.Println("下一步: udctl plugin test", dir, "--fixture", filepath.Join(dir, "cases.json"), "--insecure-plugins")
+	fmt.Println("下一步:", ProgramName, "plugin test", dir, "--fixture", filepath.Join(dir, "cases.json"), "--insecure-plugins")
 	return nil
 }
 
 func pluginKeygen(args []string) error {
 	if len(args) != 0 {
-		return fmt.Errorf("用法: udctl plugin keygen（不接受参数）")
+		return fmt.Errorf("用法: %s plugin keygen（不接受参数）", ProgramName)
 	}
 	pub, priv, err := plugin.GenerateKeyPair()
 	if err != nil {
@@ -85,7 +85,7 @@ func pluginSign(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 || *keyPath == "" {
-		return fmt.Errorf("用法: udctl plugin sign <dir> --key <file>")
+		return fmt.Errorf("用法: %s plugin sign <dir> --key <file>", ProgramName)
 	}
 	priv, err := readPrivateKey(*keyPath)
 	if err != nil {
@@ -107,7 +107,7 @@ func pluginVerify(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("用法: udctl plugin verify <dir> [--key <file>] [--insecure-plugins]")
+		return fmt.Errorf("用法: %s plugin verify <dir> [--key <file>] [--insecure-plugins]", ProgramName)
 	}
 	keys, err := loadKeys(*keyPath, *insecure)
 	if err != nil {
@@ -132,7 +132,7 @@ func pluginTest(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 || *fixture == "" {
-		return fmt.Errorf("用法: udctl plugin test <dir> --fixture <file> [--key <file>] [--insecure-plugins]")
+		return fmt.Errorf("用法: %s plugin test <dir> --fixture <file> [--key <file>] [--insecure-plugins]", ProgramName)
 	}
 	keys, err := loadKeys(*keyPath, *insecure)
 	if err != nil {
@@ -165,7 +165,7 @@ func pluginList(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("用法: udctl plugin list <dir> [--key <file>] [--insecure-plugins]")
+		return fmt.Errorf("用法: %s plugin list <dir> [--key <file>] [--insecure-plugins]", ProgramName)
 	}
 	keys, err := loadKeys(*keyPath, *insecure)
 	if err != nil {

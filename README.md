@@ -172,7 +172,7 @@
 # 补丁下限 1.27.4（GO-2026-6809 / GO-2026-6859 两次安全升级）；所有构建强制 CGO_ENABLED=0
 make lint          # gofmt + go vet + 架构静态检查（6 守卫）
 make test          # 全量单测 / 契约 / 集成
-make build         # 六平台交叉编译 → dist/（udd + udctl 各 6 个）
+make build         # 六平台交叉编译 → dist/（每平台 1 个 GoBitMule-<os>-<arch>[.exe]）
 make gates         # 评审门禁：覆盖率 / SBOM / 许可证 / govulncheck / 基准 / 回滚演练 → dist/
 make interop       # WBS 11 互操作套件 v1（本地回环用例）→ dist/interop.json + INTEROP.md
 make interop-gate  # L4 发布门禁（外部矩阵未执行时明确失败）
@@ -186,15 +186,22 @@ make l4-run        # 隔离实验室执行外部矩阵（示例 stub 配置必�
 
 启动 daemon 与 CLI（默认 `127.0.0.1:0` 随机端口 + 本地发现文件，不占固定 6800）：
 
+统一入口为 `GoBitMule`（Windows 为 `GoBitMule.exe`）：无参数或以 `-` 开头启动 daemon，
+`ctl <command>` 或直接 `<command>` 走 CLI；`cmd/udd` / `cmd/udctl` 保留为兼容薄包装，
+共用 `internal/daemoncmd` / `internal/ctlcmd`，不再各自产出到 `dist/`。
+
 ```bash
 cp config.example.yaml config.yaml
-go run ./cmd/udd --config config.yaml          # 或 go build -o udd ./cmd/udd
-go run ./cmd/udctl health
-go run ./cmd/udctl capabilities
-go run ./cmd/udctl add "https://example.com/file.iso" --conn 4
-go run ./cmd/udctl list
-go run ./cmd/udctl show <id>
+go run ./cmd/gobitmule --config config.yaml    # 或 go build -o GoBitMule ./cmd/gobitmule
+go run ./cmd/gobitmule health
+go run ./cmd/gobitmule capabilities
+go run ./cmd/gobitmule add "https://example.com/file.iso" --conn 4
+go run ./cmd/gobitmule list
+go run ./cmd/gobitmule show <id>
+# 等价的显式 CLI 形式：go run ./cmd/gobitmule ctl list
 ```
+
+Windows 本机：`scripts\build-local.bat` 只产出 `dist\GoBitMule.exe`，`scripts\run-local.bat` 用它启动 daemon。
 
 浏览器打开 daemon 地址即为嵌入式 **Vue 3 + TypeScript Web 控制台**（`web/` 源码，构建为单文件由 `go:embed` 嵌入）：概览 / 任务 / 新建下载 / 设置 / 运维五个分区；`GET /api/v1/healthz`、`/stats`、`/capabilities`、`GET /events/history` 与 `WS /api/v1/events` 可用，前端类型化 RPC 方法到 L0 路由的映射见 [`docs/07` §9](docs/07-接口规范-API.md)。本地开发：`make web`（或 `cd web && npm run dev`，用 `UD_API_TARGET` 指向 daemon 端口）。
 
@@ -217,7 +224,8 @@ go run ./cmd/udctl show <id>
 | `internal/api` · `internal/app` | L0 REST + WebSocket、daemon 装配、嵌入式最小 UI |
 | `internal/plugin` | WBS 10 规则通道：manifest 严格校验、ES5.1 静态扫描、Ed25519 签名、goja 运行时、能力裁剪 / 逐跳 SSRF、目录指纹热更新与离线回放；在通配 `direct-http` 之前接入注册链 |
 | `internal/interop` | WBS 11 互操作套件：L4 门禁注册表、外部 harness、BEP 3/15 自建 tracker fixture、9 条回环自动化用例与证据输出 |
-| `cmd/udd` · `cmd/udctl` · `cmd/udinterop` | daemon、CLI 与互操作套件入口 |
+| `cmd/gobitmule` · `internal/daemoncmd` · `internal/ctlcmd` | 统一单二进制入口：daemon + CLI 子命令（无参数启动 daemon，`ctl` 或直接子命令走 CLI） |
+| `cmd/udd` · `cmd/udctl` · `cmd/udinterop` | 兼容薄包装（共用上面两个 internal 包）与互操作套件入口；前两者不再单独产出到 `dist/` |
 | `tools/` | `build_docs.py`（文档门户）、`check_arch.py`（架构守卫）、`gates.py`（评审门禁证据） |
 
 ## 文档入口

@@ -15,7 +15,7 @@ set "GOMODCACHE=F:\DevCache\go-mod"
 set "GOPROXY=off"
 
 echo [1/4] Stopping daemon
-taskkill /IM udd-local.exe /F >nul 2>&1
+taskkill /IM GoBitMule.exe /F >nul 2>&1
 
 echo [2/4] Recovering video task bitmap (full size 491276629)
 go run -buildvcs=false ./tools/ed2kresumerecover ^
