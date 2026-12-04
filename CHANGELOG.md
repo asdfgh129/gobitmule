@@ -45,6 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   同时修正 `maxUploadSlots` 误用：anacrolix 的 `EstablishedConnsPerTorrent` 是每 torrent
   **总连接数**而非上传槽，现已改为取它与任务 `maxConnections` 的较大值，避免把
   16 连接任务压到 8。新增 resolver / config / seeding 回归测试，同步 `docs/07` 与示例配置。
+- **修复 BT 握手偏好与连接预算导致下载停滞（2026-12-04）**：同一磁力链接在
+  qBittorrent 上 30 分钟下到约 28 MB，而 ud 停留在 4 MB 以下；独立 anacrolix
+  客户端复现后确认，16 连接 + 默认 MSE 优先握手在该长尾群里 100% 握手失败、
+  连接数始终为 0；改为明文优先后约 50 秒下到 1.3 MB，100 连接下到 2.6 MB。
+  现在 daemon 默认启用 `bt.preferPlainHandshake=true`（仅改偏好，MSE/PE 仍可回退，
+  `UD_BT_PREFER_PLAIN_HANDSHAKE` 可覆盖），并新增 `bt.maxConnections=100`
+  （`UD_BT_MAX_CONNECTIONS`）作为每 torrent 总连接预算，与任务预算、
+  上传礼仪下限取最大值。同步示例配置、`docs/07`、`docs/13` 与回归测试。
 
 ### Added
 - **补上传侧事件记录（2026-12-03）**：此前事件流只记录下载方视角（向对方请求、对方回块），

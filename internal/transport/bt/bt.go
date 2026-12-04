@@ -30,7 +30,7 @@ type Transport struct {
 	creds          core.CredentialStore
 	bootstrapPeers []net.Addr // optional known peers (test seam + private-trackers bootstrap)
 	dhtBootstrap   []net.Addr // optional custom DHT routers (restricted networks / isolated lab)
-	plainHandshake bool       // lab-only: prefer plaintext over MSE on outgoing handshakes
+	plainHandshake bool       // prefer plaintext over MSE on outgoing handshakes (MSE stays as fallback)
 	policy         SeedingPolicy
 	observer       SeedingObserver
 	manager        *SeedingManager
@@ -40,13 +40,12 @@ type Transport struct {
 type Option func(*Transport)
 
 // WithPlainHandshake makes outgoing BT handshakes prefer a plaintext header
-// instead of MSE obfuscation. The daemon default is UNCHANGED (MSE preferred,
-// plaintext fallback). This option exists only for the controlled WBS 11
-// cross-client interop lab: third-party seeders (aria2-next, libtorrent)
-// advertise encryption support inconsistently, and the first-attempt MSE race
-// produced sporadic loopback timeouts. It only changes the preference:
-// RequirePreferred stays false, so encrypted peers are still reachable via
-// fallback. No ADR-0004 policy (NoUpload / Seed=false / private flag) changes.
+// instead of MSE obfuscation. The library default is MSE-first, but the daemon
+// enables this option by default (bt.preferPlainHandshake): on long-tail public
+// swarms many peers close the socket on an initial obfuscated handshake, which
+// starves the download. It only changes the preference; RequirePreferred stays
+// false, so encrypted-only peers remain reachable via fallback. No ADR-0004
+// policy (NoUpload / Seed=false / private flag) changes.
 func WithPlainHandshake() Option {
 	return func(t *Transport) { t.plainHandshake = true }
 }

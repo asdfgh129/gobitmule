@@ -86,8 +86,8 @@ func TestClientConfigAppliesSeedingPolicy(t *testing.T) {
 	if cfg.NoUpload || !cfg.Seed {
 		t.Fatalf("seeding policy must enable upload: NoUpload=%v Seed=%v", cfg.NoUpload, cfg.Seed)
 	}
-	if cfg.EstablishedConnsPerTorrent != 4 {
-		t.Fatalf("upload slots = %d, want 4", cfg.EstablishedConnsPerTorrent)
+	if cfg.EstablishedConnsPerTorrent != 100 {
+		t.Fatalf("connection budget = %d, want 100", cfg.EstablishedConnsPerTorrent)
 	}
 	if cfg.ListenPort != 6881 {
 		t.Fatalf("listen port = %d, want 6881", cfg.ListenPort)
@@ -117,17 +117,20 @@ func TestClientConfigTotalConnsUsesTaskBudget(t *testing.T) {
 		name     string
 		task     int
 		slots    int
+		policy   int
 		wantConn int
 	}{
-		{"task larger", 16, 8, 16},
-		{"slots larger", 4, 8, 8},
-		{"no task budget", 0, 4, 4},
+		{"task larger", 16, 8, 0, 16},
+		{"slots larger", 4, 8, 0, 8},
+		{"no task budget", 0, 4, 0, 4},
+		{"bt connection budget", 16, 8, 100, 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := seedTestResource(false)
 			r.Limits.MaxConnections = tc.task
 			p := DefaultSeedingPolicy()
 			p.MaxUploadSlots = tc.slots
+			p.MaxConnections = tc.policy
 			cfg := clientConfig(r, t.TempDir(), false, nil, p)
 			closeTestClientConfig(t, cfg)
 			if cfg.EstablishedConnsPerTorrent != tc.wantConn {
@@ -185,7 +188,7 @@ func TestPrivateTorrentNeverSeedsEvenWithPolicy(t *testing.T) {
 
 func TestSeedingFromConfigMapsLiveBTKeys(t *testing.T) {
 	p := SeedingFromConfig(config.Defaults().BT)
-	if !p.Enabled || p.SeedRatio != 1.0 || p.SeedTime != 60*time.Minute || p.MaxUploadSlots != 8 {
+	if !p.Enabled || p.SeedRatio != 1.0 || p.SeedTime != 60*time.Minute || p.MaxUploadSlots != 8 || p.MaxConnections != 100 {
 		t.Fatalf("unexpected defaults: %+v", p)
 	}
 	if !p.EnableUPnP || !p.EnableDHT || !p.EnablePEX {
@@ -199,12 +202,13 @@ func TestSeedingFromConfigMapsLiveBTKeys(t *testing.T) {
 	bad.PeerID = "-GT0001-123456789012"
 	bad.SeedEnabled = false
 	bad.MaxUploadSlots = 3
+	bad.MaxConnections = 64
 	bad.ListenPort = 7777
 	p2 := SeedingFromConfig(bad)
 	if p2.Enabled {
 		t.Fatal("seedEnabled=false must disable seeding")
 	}
-	if p2.MaxUploadSlots != 3 || p2.ListenPort != 7777 {
+	if p2.MaxUploadSlots != 3 || p2.MaxConnections != 64 || p2.ListenPort != 7777 {
 		t.Fatalf("config keys not mapped: %+v", p2)
 	}
 	if strings.HasPrefix(p2.PeerID, "-GT") {

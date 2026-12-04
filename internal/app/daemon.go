@@ -325,6 +325,9 @@ func Run(ctx context.Context, opts Options) error {
 		bttransport.WithSeedingObserver(newSeedingObserver(st, log)),
 		bttransport.WithLifecycleContext(ctx),
 	}
+	if cfg.BT.PreferPlainHandshake {
+		btOpts = append(btOpts, bttransport.WithPlainHandshake())
+	}
 	transports := newBuiltinTransports(guard, creds, btOpts...)
 	if cfg.Sources.Telegram.Enabled {
 		// WBS 15 / ADR-0029: MTProto file transport (opt-in). Claims only

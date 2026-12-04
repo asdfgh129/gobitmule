@@ -61,9 +61,17 @@ type BTConfig struct {
 	SeedRatio       float64 `yaml:"seedRatio" json:"seedRatio"`
 	SeedTimeMinutes int     `yaml:"seedTimeMinutes" json:"seedTimeMinutes"`
 	MaxUploadSlots  int     `yaml:"maxUploadSlots" json:"maxUploadSlots"`
-	EnableUPnP      bool    `yaml:"enableUPnP" json:"enableUPnP"`
-	ListenPort      int     `yaml:"listenPort" json:"listenPort"`
-	ListenHost      string  `yaml:"listenHost" json:"listenHost"`
+	// MaxConnections is the total per-torrent peer connection budget. It is
+	// deliberately larger than the generic task limit: public swarms need many
+	// dials before a usable seed answers, and qBittorrent defaults to 100.
+	MaxConnections int `yaml:"maxConnections" json:"maxConnections"`
+	// PreferPlainHandshake tries the plaintext BitTorrent header first and
+	// still falls back to MSE/PE. Many long-tail swarms reject an initial
+	// obfuscated handshake outright, which starves the download.
+	PreferPlainHandshake bool   `yaml:"preferPlainHandshake" json:"preferPlainHandshake"`
+	EnableUPnP           bool   `yaml:"enableUPnP" json:"enableUPnP"`
+	ListenPort           int    `yaml:"listenPort" json:"listenPort"`
+	ListenHost           string `yaml:"listenHost" json:"listenHost"`
 	// DefaultTrackers are appended to magnet links that carry no tr= entry.
 	// Trackers bootstrap peer discovery far more reliably than DHT alone for
 	// long-tail swarms; explicit magnet trackers are never overwritten.
@@ -416,7 +424,8 @@ func Defaults() Config {
 		BT: BTConfig{
 			PeerID: "-UD0000-", EnableDHT: true, EnablePEX: true,
 			SeedEnabled: true, SeedRatio: 1.0, SeedTimeMinutes: 60,
-			MaxUploadSlots: 8, EnableUPnP: true, ListenPort: 0,
+			MaxUploadSlots: 8, MaxConnections: 100, PreferPlainHandshake: true,
+			EnableUPnP: true, ListenPort: 0,
 			DefaultTrackers: []string{
 				"udp://tracker.opentrackr.org:1337/announce",
 				"udp://open.stealth.si:80/announce",
@@ -525,6 +534,16 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("UD_BT_UPLOAD_SLOTS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.BT.MaxUploadSlots = n
+		}
+	}
+	if v := os.Getenv("UD_BT_MAX_CONNECTIONS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.BT.MaxConnections = n
+		}
+	}
+	if v := os.Getenv("UD_BT_PREFER_PLAIN_HANDSHAKE"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.BT.PreferPlainHandshake = b
 		}
 	}
 	if v := os.Getenv("UD_BT_ENABLE_UPNP"); v != "" {

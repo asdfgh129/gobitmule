@@ -16,6 +16,9 @@ func TestBTDefaultsAreLiveAndHonest(t *testing.T) {
 	if bt.MaxUploadSlots != 8 || !bt.EnableUPnP || !bt.EnableDHT || !bt.EnablePEX {
 		t.Fatalf("etiquette defaults changed: %+v", bt)
 	}
+	if bt.MaxConnections != 100 || !bt.PreferPlainHandshake {
+		t.Fatalf("BT interoperability defaults changed: %+v", bt)
+	}
 	if !strings.HasPrefix(bt.PeerID, "-UD") {
 		t.Fatalf("ADR-0017: the default peerID must be honest, got %q", bt.PeerID)
 	}
@@ -68,6 +71,8 @@ func TestBTEnvOverridesAreApplied(t *testing.T) {
 	t.Setenv("UD_BT_SEED_RATIO", "2.5")
 	t.Setenv("UD_BT_SEED_TIME_MINUTES", "15")
 	t.Setenv("UD_BT_UPLOAD_SLOTS", "3")
+	t.Setenv("UD_BT_MAX_CONNECTIONS", "64")
+	t.Setenv("UD_BT_PREFER_PLAIN_HANDSHAKE", "false")
 	t.Setenv("UD_BT_ENABLE_UPNP", "false")
 	t.Setenv("UD_BT_LISTEN_PORT", "6881")
 	t.Setenv("UD_BT_PEER_ID", "-UD0002-abcdef123456")
@@ -78,10 +83,10 @@ func TestBTEnvOverridesAreApplied(t *testing.T) {
 		t.Fatalf("Load with BT env overrides: %v", err)
 	}
 	bt := cfg.BT
-	if bt.SeedEnabled || bt.EnableUPnP {
+	if bt.SeedEnabled || bt.EnableUPnP || bt.PreferPlainHandshake {
 		t.Fatalf("boolean overrides not applied: %+v", bt)
 	}
-	if bt.SeedRatio != 2.5 || bt.SeedTimeMinutes != 15 || bt.MaxUploadSlots != 3 || bt.ListenPort != 6881 {
+	if bt.SeedRatio != 2.5 || bt.SeedTimeMinutes != 15 || bt.MaxUploadSlots != 3 || bt.ListenPort != 6881 || bt.MaxConnections != 64 {
 		t.Fatalf("numeric overrides not applied: %+v", bt)
 	}
 	if bt.PeerID != "-UD0002-abcdef123456" || bt.ListenHost != "127.0.0.1" {

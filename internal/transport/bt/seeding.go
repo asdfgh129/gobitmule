@@ -42,7 +42,8 @@ type SeedingPolicy struct {
 	Enabled        bool
 	SeedRatio      float64       // stop once uploaded/downloaded >= SeedRatio
 	SeedTime       time.Duration // stop once elapsed >= SeedTime
-	MaxUploadSlots int           // bound on simultaneous peer connections
+	MaxUploadSlots int           // upload etiquette floor for peer connections
+	MaxConnections int           // total per-torrent peer connection budget
 	EnableUPnP     bool          // UPnP / NAT-PMP port forwarding
 	EnableDHT      bool
 	EnablePEX      bool
@@ -61,6 +62,7 @@ func DefaultSeedingPolicy() SeedingPolicy {
 		SeedRatio:      1.0,
 		SeedTime:       60 * time.Minute,
 		MaxUploadSlots: 8,
+		MaxConnections: 100,
 		EnableUPnP:     true,
 		EnableDHT:      true,
 		EnablePEX:      true,
@@ -78,6 +80,9 @@ func SeedingFromConfig(cfg config.BTConfig) SeedingPolicy {
 	p.SeedTime = time.Duration(cfg.SeedTimeMinutes) * time.Minute
 	if cfg.MaxUploadSlots > 0 {
 		p.MaxUploadSlots = cfg.MaxUploadSlots
+	}
+	if cfg.MaxConnections > 0 {
+		p.MaxConnections = cfg.MaxConnections
 	}
 	p.EnableUPnP = cfg.EnableUPnP
 	p.EnableDHT = cfg.EnableDHT
@@ -131,13 +136,17 @@ func applySeedingPolicy(cfg *torrent.ClientConfig, r *core.Resource, p SeedingPo
 		cfg.NoDefaultPortForwarding = !p.EnableUPnP
 		// EstablishedConnsPerTorrent is the TOTAL peer connection cap for one
 		// torrent, not an upload-slot count (anacrolix has no separate upload
-		// slot setting). Capping it at maxUploadSlots alone starved downloads
-		// when the task allowed more connections (qBittorrent defaults to 100
-		// total/4 upload). Use the larger of the task connection budget and the
-		// upload etiquette floor; actual upload choking stays in the library.
+		// slot setting). Capping it at maxUploadSlots or the generic 16-way
+		// task budget starved long-tail swarms: qBittorrent allows 100 peers
+		// per torrent and finds usable seeds after many failed dials. Use the
+		// largest of task budget, upload etiquette floor and bt.maxConnections;
+		// actual upload choking stays in the library.
 		conns := taskConns
 		if p.MaxUploadSlots > conns {
 			conns = p.MaxUploadSlots
+		}
+		if p.MaxConnections > conns {
+			conns = p.MaxConnections
 		}
 		if conns > 0 {
 			cfg.EstablishedConnsPerTorrent = conns

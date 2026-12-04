@@ -59,7 +59,9 @@ bt:
   seedEnabled: true
   seedRatio: 1.0              # 上传/下载达到该分享率即停止做种
   seedTimeMinutes: 60         # 或做种满该时长即停止（任一达标）
-  maxUploadSlots: 8           # 同时上传连接数上限
+  maxUploadSlots: 8           # 上传礼仪下限（anacrolix 无独立上传槽字段）
+  maxConnections: 100         # 每 torrent 总连接上限；长尾种子需要更多拨号机会
+  preferPlainHandshake: true  # 明文握手优先，仍保留 MSE/PE 回退
   enableUPnP: true            # UPnP / NAT-PMP 端口映射
   listenPort: 0               # 0 = 随机端口
   listenHost: ""              # 空 = 库默认（所有接口）；填 IP 字面量时按地址族关闭另一族监听
