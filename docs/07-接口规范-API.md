@@ -85,7 +85,12 @@
 > `seedEnabled` / `maxUploadSlots` / `listenPort` / `listenHost`，
 > 默认 `peerID` 改诚实 `-UD0000-` 前缀，`Validate()` 拒绝无界做种目标，
 > `UD_BT_*` 环境变量可覆盖；详见 `config.example.yaml` 与 `13` §7。
-> 上传字节速率仍只由 `scheduler.Limiter` 一个权威管理。因此 v0.5 中
+> 2026-12-04 补正：`maxUploadSlots` 对应 anacrolix 的
+> `EstablishedConnsPerTorrent`（**每 torrent 总连接数**，库无独立上传槽字段），
+> 实际总连接上限取它与任务 `maxConnections` 的较大值；新增
+> `bt.defaultTrackers`（`UD_BT_DEFAULT_TRACKERS`）只在磁力链接无 `tr=` 时追加，
+> 修复纯 DHT 无法发现长尾种子元数据的问题。上传字节速率仍只由
+> `scheduler.Limiter` 一个权威管理。因此 v0.5 中
 > 「bt.* 未接入 / 做种策略未生效 / 不得误读映射表」的**当前态结论已不再适用**，
 > 但 §5 的 L1 facade 按 ADR-0019 **仍未实现**这一边界不变。
 > **L4 判据未改**：`BT-01..BT-14` 仍 **0/14**、`BT-02` / `BT-11` 仍

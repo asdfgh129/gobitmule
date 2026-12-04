@@ -53,6 +53,20 @@ func TestLoadDefaultsAndOverlay(t *testing.T) {
 	if cfg.Global.MaxConnectionsPerTask != 16 || cfg.TempSuffix != ".part" {
 		t.Fatal("defaults were lost during overlay")
 	}
+	if len(cfg.BT.DefaultTrackers) == 0 {
+		t.Fatal("trackerless magnets need a bootstrap tracker default")
+	}
+}
+
+func TestBTDefaultTrackersEnvOverride(t *testing.T) {
+	t.Setenv("UD_BT_DEFAULT_TRACKERS", " udp://one.example/announce , udp://two.example/announce ")
+	c := Defaults()
+	applyEnv(&c)
+	if len(c.BT.DefaultTrackers) != 2 ||
+		c.BT.DefaultTrackers[0] != "udp://one.example/announce" ||
+		c.BT.DefaultTrackers[1] != "udp://two.example/announce" {
+		t.Fatalf("default trackers override = %v", c.BT.DefaultTrackers)
+	}
 }
 
 // docs/07 §1 / ADR-0016: remote control plane must be explicitly authenticated.

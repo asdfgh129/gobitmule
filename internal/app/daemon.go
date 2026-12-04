@@ -49,10 +49,17 @@ import (
 // plugins. Manifest.Validate additionally refuses match rules that could hit
 // those schemes, so a plugin can never shadow them even if the order changes.
 func newBuiltinResolvers(guard core.URLGuard, beforeDirect ...core.Resolver) *resolve.Registry {
+	return newBuiltinResolversWithTrackers(guard, nil, beforeDirect...)
+}
+
+// newBuiltinResolversWithTrackers passes the configured BT tracker bootstrap
+// into the offline magnet resolver. Tests and callers without config keep the
+// original trackerless behaviour via newBuiltinResolvers.
+func newBuiltinResolversWithTrackers(guard core.URLGuard, defaultTrackers []string, beforeDirect ...core.Resolver) *resolve.Registry {
 	r := resolve.NewRegistry()
 	r.Register(resolve.NewMetalinkResolver(guard))
 	r.Register(resolve.NewWrapperResolver(guard))
-	r.Register(resolve.NewMagnetResolver(guard))
+	r.Register(resolve.NewMagnetResolver(guard, defaultTrackers...))
 	r.Register(resolve.NewTorrentResolver(guard))
 	// WBS 13: playlist / MPD URLs must be classified before the plugin hook
 	// so a site rule cannot accidentally swallow a direct .m3u8 / .mpd link
@@ -99,7 +106,7 @@ func newBuiltinResolversForConfig(guard core.URLGuard, cfg config.Config, extra 
 			MaxJSON: int(cfg.Sources.YTDLP.EffectiveMaxBytes()),
 		}))
 	}
-	return newBuiltinResolvers(guard, append(site, extra...)...)
+	return newBuiltinResolversWithTrackers(guard, cfg.BT.DefaultTrackers, append(site, extra...)...)
 }
 
 // newBuiltinTransports wires the byte movers. HTTP stays first so the

@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   容易被误认为脚本没有执行（日志实际一直在写）。现在默认直接输出到控制台；需要排查
   续传/信用问题时可先设置 `UDD_LOG_FILE`（例如 `set UDD_LOG_FILE=dist\udd-local-run.log`）
   再启动，仍可把完整调试日志写入指定文件。
+- **修复 BT 磁力任务卡在 0 进度（2026-12-04）**：本次实测的磁力链接只有 `xt`/`dn`/`xl`、
+  没有 `tr=`，纯 DHT 90 秒仍拿不到元数据；带上三个公共 tracker 后 8 秒完成 metadata
+  发现并开始下载。现在 `bt.defaultTrackers`（`UD_BT_DEFAULT_TRACKERS`）仅在没有 `tr=`
+  时追加，显式 tracker 永不覆盖，对齐 qBittorrent 的「自动附加 tracker」能力。
+  同时修正 `maxUploadSlots` 误用：anacrolix 的 `EstablishedConnsPerTorrent` 是每 torrent
+  **总连接数**而非上传槽，现已改为取它与任务 `maxConnections` 的较大值，避免把
+  16 连接任务压到 8。新增 resolver / config / seeding 回归测试，同步 `docs/07` 与示例配置。
 
 ### Added
 - **补上传侧事件记录（2026-12-03）**：此前事件流只记录下载方视角（向对方请求、对方回块），

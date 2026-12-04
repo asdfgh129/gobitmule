@@ -110,6 +110,10 @@ func seedingApplicable(p SeedingPolicy, r *core.Resource) bool {
 // the etiquette invariants unit-testable.
 func applySeedingPolicy(cfg *torrent.ClientConfig, r *core.Resource, p SeedingPolicy) {
 	private := r != nil && r.Identity.Private
+	taskConns := 0
+	if r != nil {
+		taskConns = r.Limits.MaxConnections
+	}
 	on := seedingApplicable(p, r)
 
 	cfg.NoUpload = !on
@@ -125,8 +129,18 @@ func applySeedingPolicy(cfg *torrent.ClientConfig, r *core.Resource, p SeedingPo
 		cfg.NoDHT = private || !p.EnableDHT
 		cfg.DisablePEX = private || !p.EnablePEX
 		cfg.NoDefaultPortForwarding = !p.EnableUPnP
-		if p.MaxUploadSlots > 0 {
-			cfg.EstablishedConnsPerTorrent = p.MaxUploadSlots
+		// EstablishedConnsPerTorrent is the TOTAL peer connection cap for one
+		// torrent, not an upload-slot count (anacrolix has no separate upload
+		// slot setting). Capping it at maxUploadSlots alone starved downloads
+		// when the task allowed more connections (qBittorrent defaults to 100
+		// total/4 upload). Use the larger of the task connection budget and the
+		// upload etiquette floor; actual upload choking stays in the library.
+		conns := taskConns
+		if p.MaxUploadSlots > conns {
+			conns = p.MaxUploadSlots
+		}
+		if conns > 0 {
+			cfg.EstablishedConnsPerTorrent = conns
 		}
 		if p.ListenPort > 0 {
 			cfg.ListenPort = p.ListenPort

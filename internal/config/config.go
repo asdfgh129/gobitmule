@@ -64,6 +64,10 @@ type BTConfig struct {
 	EnableUPnP      bool    `yaml:"enableUPnP" json:"enableUPnP"`
 	ListenPort      int     `yaml:"listenPort" json:"listenPort"`
 	ListenHost      string  `yaml:"listenHost" json:"listenHost"`
+	// DefaultTrackers are appended to magnet links that carry no tr= entry.
+	// Trackers bootstrap peer discovery far more reliably than DHT alone for
+	// long-tail swarms; explicit magnet trackers are never overwritten.
+	DefaultTrackers []string `yaml:"defaultTrackers" json:"defaultTrackers"`
 }
 
 type ED2KConfig struct {
@@ -413,6 +417,11 @@ func Defaults() Config {
 			PeerID: "-UD0000-", EnableDHT: true, EnablePEX: true,
 			SeedEnabled: true, SeedRatio: 1.0, SeedTimeMinutes: 60,
 			MaxUploadSlots: 8, EnableUPnP: true, ListenPort: 0,
+			DefaultTrackers: []string{
+				"udp://tracker.opentrackr.org:1337/announce",
+				"udp://open.stealth.si:80/announce",
+				"udp://tracker.torrent.eu.org:451/announce",
+			},
 		},
 		ED2K: ED2KConfig{Obfuscation: true, SecureIdent: true, EnableUPnP: false, TCPPort: 4662, UDPPort: 4672, IPFilterLevel: 127},
 		Plugins: PluginsConfig{
@@ -527,6 +536,15 @@ func applyEnv(c *Config) {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.BT.ListenPort = n
 		}
+	}
+	if v := os.Getenv("UD_BT_DEFAULT_TRACKERS"); v != "" {
+		var trackers []string
+		for _, item := range strings.Split(v, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				trackers = append(trackers, item)
+			}
+		}
+		c.BT.DefaultTrackers = trackers
 	}
 	if v := os.Getenv("UD_PLUGIN_KEYS"); v != "" {
 		for _, k := range strings.Split(v, ",") {

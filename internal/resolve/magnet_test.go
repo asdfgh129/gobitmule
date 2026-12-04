@@ -45,6 +45,37 @@ func TestMagnetResolverResolve(t *testing.T) {
 	}
 }
 
+// A trackerless magnet gets the configured bootstrap trackers; explicit tr=
+// entries are never overwritten. qBittorrent exposes the same "append these
+// trackers to new downloads" behaviour, and it is the practical bootstrap for
+// long-tail swarms where pure DHT cannot deliver metadata.
+func TestMagnetResolverDefaultTrackers(t *testing.T) {
+	const ih = "0123456789abcdef0123456789abcdef01234567"
+	defaults := []string{"udp://a.example/announce", "udp://b.example/announce"}
+
+	res, err := NewMagnetResolver(nil, defaults...).Resolve(
+		core.ResolveContext{Ctx: context.Background()},
+		core.Input{Raw: "magnet:?xt=urn:btih:" + ih + "&dn=plain", Kind: core.InputMagnet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Identity.Trackers) != 1 || len(res.Identity.Trackers[0]) != 2 ||
+		res.Identity.Trackers[0][0] != defaults[0] || res.Identity.Trackers[0][1] != defaults[1] {
+		t.Fatalf("default trackers = %v, want %v", res.Identity.Trackers, defaults)
+	}
+
+	res, err = NewMagnetResolver(nil, defaults...).Resolve(
+		core.ResolveContext{Ctx: context.Background()},
+		core.Input{Raw: "magnet:?xt=urn:btih:" + ih + "&tr=udp://explicit.example/announce", Kind: core.InputMagnet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Identity.Trackers) != 1 || len(res.Identity.Trackers[0]) != 1 ||
+		res.Identity.Trackers[0][0] != "udp://explicit.example/announce" {
+		t.Fatalf("explicit trackers must win, got %v", res.Identity.Trackers)
+	}
+}
+
 // Missing xt (infohash) must be a classified invalid-input error, not a silent nil.
 func TestMagnetResolverMissingInfohash(t *testing.T) {
 	r := NewMagnetResolver(nil)

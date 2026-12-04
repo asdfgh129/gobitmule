@@ -63,6 +63,11 @@ bt:
   enableUPnP: true            # UPnP / NAT-PMP 端口映射
   listenPort: 0               # 0 = 随机端口
   listenHost: ""              # 空 = 库默认（所有接口）；填 IP 字面量时按地址族关闭另一族监听
+  # 仅当磁力链接没有 tr= 时追加，帮助纯 DHT 找不到元数据的长尾种子；显式 tr= 永不被覆盖。
+  defaultTrackers:
+    - "udp://tracker.opentrackr.org:1337/announce"
+    - "udp://open.stealth.si:80/announce"
+    - "udp://tracker.torrent.eu.org:451/announce"
 ed2k:
   obfuscation: true
   secureIdent: true

@@ -109,6 +109,35 @@ func TestClientConfigAppliesSeedingPolicy(t *testing.T) {
 	}
 }
 
+// EstablishedConnsPerTorrent is the total per-torrent peer cap, not an upload
+// slot limit. A task allowed 16 connections must not be silently cut to the
+// 8-slot upload etiquette value.
+func TestClientConfigTotalConnsUsesTaskBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		task     int
+		slots    int
+		wantConn int
+	}{
+		{"task larger", 16, 8, 16},
+		{"slots larger", 4, 8, 8},
+		{"no task budget", 0, 4, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := seedTestResource(false)
+			r.Limits.MaxConnections = tc.task
+			p := DefaultSeedingPolicy()
+			p.MaxUploadSlots = tc.slots
+			cfg := clientConfig(r, t.TempDir(), false, nil, p)
+			closeTestClientConfig(t, cfg)
+			if cfg.EstablishedConnsPerTorrent != tc.wantConn {
+				t.Fatalf("EstablishedConnsPerTorrent=%d, want %d",
+					cfg.EstablishedConnsPerTorrent, tc.wantConn)
+			}
+		})
+	}
+}
+
 func TestClientConfigListenHostRestrictsAddressFamily(t *testing.T) {
 	cases := []struct {
 		host      string
