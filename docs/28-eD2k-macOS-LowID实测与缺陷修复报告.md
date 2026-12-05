@@ -193,6 +193,12 @@ server udp search results got=1 added=0 hash_only=0 filtered=1   ×2
 | 语义 | 冻结值只服务「暂停期间的展示」，恢复运行后以引擎上报为准，不参与账本，不改变 ADR-0002 的两本账 |
 | 回归 | `internal/scheduler/paused_progress_test.go`（2 例） |
 
+> **2026-12-05 扩展**：冻结表只覆盖用户主动暂停，且只活在内存里；失败、取消、优雅停机与
+> daemon 重启仍会把 `bytesDone` 显示成 0。现在 `engine_progress` / `engine_uploaded` 快照
+> 每 5 秒及每次 `clearLiveProgress` 写入 `task_options`，`applyLiveProgress` 对所有状态回退，
+> 并把冻结表保留为同进程内更即时的样本。回归见 `extra_test.go`
+> `TestFailureKeepsPersistedProgress`（含「新调度器」重启场景）。
+
 ### 7.3 默认 DB 路径 WAL 失败（`enable WAL: disk I/O error (2570)`）
 
 这一项是本轮最花时间的一处，结论分三层。

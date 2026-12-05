@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,22 @@ type Options struct {
 	Bus            *core.EventBus
 	Logger         *slog.Logger
 }
+
+const (
+	// Engine-owned downloads (eD2k, BT) write straight to .part, so the only
+	// progress signal is the engine's byte counter. Persist a small sample in
+	// task_options; it is a display snapshot, never a second source of truth
+	// for chunk accounting.
+	engineProgressOptionKey = "engine_progress"
+	engineUploadedOptionKey = "engine_uploaded"
+	progressPersistInterval = 5 * time.Second
+
+	// A transient failure (no sources, reset connection, KAD timeout) is a
+	// wait, not a terminal state. Back off exponentially but cap the delay:
+	// scarce sources can take hours and the task must keep waiting.
+	retryBaseDelay = 2 * time.Second
+	retryMaxDelay  = 60 * time.Second
+)
 
 type speedCounter struct {
 	mu    sync.Mutex
@@ -135,6 +152,13 @@ type Scheduler struct {
 	speeds       map[core.TaskID]*speedCounter
 	liveProgress map[core.TaskID]int64
 	liveUploaded map[core.TaskID]int64
+	// lastProgressPersist throttles the durable samples written to task_options.
+	// Every state change (pause/failure/shutdown) forces one more write, so a
+	// task always reports the bytes its .part file really holds.
+	lastProgressPersist map[core.TaskID]time.Time
+	// retryAttempts counts consecutive transient failures of one task; it is
+	// used only for the backoff before the next wait, never for a terminal fail.
+	retryAttempts map[core.TaskID]int
 	// pausedProgress / pausedUploaded freeze the last engine sample for tasks
 	// the user paused. run() clears the live overlay when its context is
 	// cancelled, so without a frozen copy a paused eD2k task fell back to the
@@ -165,11 +189,13 @@ func New(opts Options) (*Scheduler, error) {
 		cfg: opts.Config, bus: opts.Bus, log: opts.Logger, limiter: lim,
 		queue: make(chan core.TaskID, 4096), active: make(map[core.TaskID]context.CancelFunc),
 		inputs: make(map[core.TaskID]string), speeds: make(map[core.TaskID]*speedCounter),
-		liveProgress:   make(map[core.TaskID]int64),
-		liveUploaded:   make(map[core.TaskID]int64),
-		pausedProgress: make(map[core.TaskID]int64),
-		pausedUploaded: make(map[core.TaskID]int64),
-		slots:          newSlots(cfg.Global.MaxConcurrentTasks), ctx: ctx, cancel: cancel,
+		liveProgress:        make(map[core.TaskID]int64),
+		liveUploaded:        make(map[core.TaskID]int64),
+		lastProgressPersist: make(map[core.TaskID]time.Time),
+		retryAttempts:       make(map[core.TaskID]int),
+		pausedProgress:      make(map[core.TaskID]int64),
+		pausedUploaded:      make(map[core.TaskID]int64),
+		slots:               newSlots(cfg.Global.MaxConcurrentTasks), ctx: ctx, cancel: cancel,
 		started: time.Now(), maxAttempts: 3,
 	}
 	if s.bus == nil {
@@ -341,6 +367,9 @@ func (s *Scheduler) Pause(ctx context.Context, id core.TaskID) error {
 	// Freeze before cancelling: the run goroutine clears the live overlay on
 	// its way out, and the paused row must keep showing what the engine had.
 	s.freezeLiveProgress(id)
+	s.mu.Lock()
+	delete(s.retryAttempts, id)
+	s.mu.Unlock()
 	if cancel := s.cancelFor(id); cancel != nil {
 		cancel()
 	}
@@ -363,6 +392,9 @@ func (s *Scheduler) Resume(ctx context.Context, id core.TaskID) error {
 	if err := s.st.UpdateState(ctx, id, store.StateUpdate{To: core.StateReady, Force: true}); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	delete(s.retryAttempts, id)
+	s.mu.Unlock()
 	// User-initiated retry: failed chunks must re-enter the pending plan.
 	if _, err := s.st.ResetFailedChunks(ctx, id); err != nil {
 		return err
@@ -486,8 +518,69 @@ func (s *Scheduler) setLiveProgress(id core.TaskID, done int64) {
 	if s.liveProgress == nil {
 		s.liveProgress = make(map[core.TaskID]int64)
 	}
+	if s.lastProgressPersist == nil {
+		s.lastProgressPersist = make(map[core.TaskID]time.Time)
+	}
 	s.liveProgress[id] = done
+	due := time.Since(s.lastProgressPersist[id]) >= progressPersistInterval
+	if due {
+		s.lastProgressPersist[id] = time.Now()
+	}
 	s.mu.Unlock()
+	if due {
+		s.persistLiveProgress(id)
+	}
+}
+
+// persistLiveProgress writes the current engine sample to task_options. Do not
+// touch tasks.bytes_done: chunks remain the accounting authority (ADR-0002).
+// This snapshot is only used to display real progress when no engine is
+// running, including after a graceful shutdown, a failure or a restart.
+func (s *Scheduler) persistLiveProgress(id core.TaskID) {
+	if s == nil || s.st == nil {
+		return
+	}
+	s.mu.Lock()
+	done, okDone := s.liveProgress[id]
+	uploaded, okUploaded := s.liveUploaded[id]
+	s.mu.Unlock()
+	if !okDone && !okUploaded {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if okDone {
+		if err := s.st.SetOption(ctx, id, engineProgressOptionKey, strconv.FormatInt(done, 10)); err != nil {
+			s.log.Warn("persist engine progress failed", "taskId", string(id), "error", err)
+		}
+	}
+	if okUploaded {
+		if err := s.st.SetOption(ctx, id, engineUploadedOptionKey, strconv.FormatInt(uploaded, 10)); err != nil {
+			s.log.Warn("persist engine upload failed", "taskId", string(id), "error", err)
+		}
+	}
+}
+
+// storedProgress reads the durable display snapshot. Parse errors are ignored:
+// a corrupt option is treated as "no sample" rather than failing a task list.
+func (s *Scheduler) storedProgress(id core.TaskID) (int64, int64) {
+	if s == nil || s.st == nil {
+		return 0, 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	read := func(key string) int64 {
+		raw, err := s.st.Option(ctx, id, key)
+		if err != nil || raw == "" {
+			return 0
+		}
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 0 {
+			return 0
+		}
+		return v
+	}
+	return read(engineProgressOptionKey), read(engineUploadedOptionKey)
 }
 
 // setLiveUploaded mirrors setLiveProgress for bytes the engine uploaded while
@@ -507,9 +600,13 @@ func (s *Scheduler) setLiveUploaded(id core.TaskID, uploaded int64) {
 }
 
 func (s *Scheduler) clearLiveProgress(id core.TaskID) {
+	// The last sample is exactly what the user needs once the engine stops:
+	// pause, failure, cancel, shutdown and restart all pass through here.
+	s.persistLiveProgress(id)
 	s.mu.Lock()
 	delete(s.liveProgress, id)
 	delete(s.liveUploaded, id)
+	delete(s.lastProgressPersist, id)
 	s.mu.Unlock()
 }
 
@@ -525,6 +622,8 @@ func (s *Scheduler) freezeLiveProgress(id core.TaskID) {
 		s.pausedUploaded[id] = v
 	}
 	s.mu.Unlock()
+	// Persist too: an in-memory freeze cannot survive a daemon restart.
+	s.persistLiveProgress(id)
 }
 
 // clearPausedProgress drops the frozen sample once the task is no longer
@@ -571,6 +670,19 @@ func (s *Scheduler) applyLiveProgress(t *core.Task) {
 		uploaded, okUploaded = s.pausedUploaded[t.ID]
 	}
 	s.mu.Unlock()
+	// No live engine (paused, Failed, Canceled, or simply after a daemon
+	// restart): fall back to the durable sample for every state, not just
+	// Paused. An engine-owned transfer has no committed chunks, so without
+	// this the UI shows 0 even though .part holds gigabytes.
+	if (!ok || !okUploaded) && s.st != nil && t.BytesTotal > t.BytesDone {
+		storedDone, storedUploaded := s.storedProgress(t.ID)
+		if !ok {
+			live, ok = storedDone, storedDone > 0
+		}
+		if !okUploaded {
+			uploaded, okUploaded = storedUploaded, storedUploaded > 0
+		}
+	}
 	if okUploaded && uploaded > t.BytesUploaded {
 		t.BytesUploaded = uploaded
 	}
@@ -596,6 +708,8 @@ func (s *Scheduler) Delete(ctx context.Context, id core.TaskID, withFiles bool) 
 	}
 	s.mu.Lock()
 	delete(s.inputs, id)
+	delete(s.retryAttempts, id)
+	delete(s.lastProgressPersist, id)
 	s.mu.Unlock()
 	s.clearPausedProgress(id)
 	return nil
@@ -741,9 +855,68 @@ func (s *Scheduler) process(id core.TaskID) {
 		s.mu.Unlock()
 		s.limiter.ForgetTask(string(id))
 	}()
-	if err := s.run(ctx, id); err != nil {
-		s.handleFailure(ctx, id, err)
+	attempt := 0
+	for {
+		runErr := s.run(ctx, id)
+		if runErr == nil {
+			return
+		}
+		// Pause / Cancel / daemon shutdown already wrote the authoritative
+		// state and cancelled ctx. Never resurrect it as Failed.
+		if ctx.Err() != nil {
+			return
+		}
+		if !shouldWaitForRetry(runErr) {
+			s.handleFailure(ctx, id, runErr)
+			return
+		}
+		// A transport may report the same transient error that exhausted a
+		// chunk's attempt budget. Chunk-level exhaustion is terminal
+		// (docs/05 §5): never let the backoff loop silently re-download it.
+		if chunkErr := s.checkFailedChunks(ctx, id); chunkErr != nil {
+			s.handleFailure(ctx, id, chunkErr)
+			return
+		}
+		// Transient errors mean "not finished yet", not "failed". Keep the
+		// worker (and therefore the Running task) alive and wait with a bounded
+		// backoff. Source-starved eD2k/BT tasks can stay here indefinitely.
+		attempt++
+		delay := retryDelay(attempt)
+		e := core.AsError(runErr)
+		s.log.Info("task waiting for network/sources", "taskId", string(id),
+			"code", e.Code, "attempt", attempt, "delay", delay.String(),
+			"error", security.Redact(e.Message))
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
+}
+
+// shouldWaitForRetry distinguishes "waiting for sources/network" from a
+// genuinely failed task. core.ErrorKind is the single retry classification
+// (docs/05 §7): only transient errors get the backoff loop; permanent,
+// security and capability errors remain terminal.
+func shouldWaitForRetry(err error) bool {
+	e := core.AsError(err)
+	return e != nil && e.Kind == core.KindTransient
+}
+
+func retryDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	d := retryBaseDelay
+	for i := 1; i < attempt && d < retryMaxDelay; i++ {
+		d *= 2
+	}
+	if d > retryMaxDelay {
+		return retryMaxDelay
+	}
+	return d
 }
 
 // selectedFiles returns the task's selected files in index order (ADR-0027).
@@ -1088,8 +1261,13 @@ func (s *Scheduler) run(ctx context.Context, id core.TaskID) error {
 		if err := s.transition(ctx, id, core.StateReady); err != nil {
 			return err
 		}
-	} else if err := s.transition(ctx, id, core.StateReady); err != nil {
-		return err
+	} else if t.State != core.StateRunning {
+		// A transient error leaves the row Running while the worker waits to
+		// retry. Running -> Ready is not a legal transition; stay Running and
+		// let the second attempt go straight back to the transport.
+		if err := s.transition(ctx, id, core.StateReady); err != nil {
+			return err
+		}
 	}
 
 	tr, err := s.transports.Select(res)
@@ -1305,7 +1483,10 @@ func (s *Scheduler) checkFailedChunks(ctx context.Context, id core.TaskID) error
 	}
 	for _, c := range chunks {
 		if c.State == core.ChunkFailed {
-			return core.Err(core.E_TRANSIENT_NETWORK, "chunk %d failed permanently", c.Index)
+			// Retry attempts are already exhausted for this chunk. This is a
+			// terminal failure (docs/05 §5), NOT a transient network error:
+			// the scheduler's backoff loop must not silently retry it forever.
+			return core.Err(core.E_INTERNAL, "chunk %d failed permanently", c.Index)
 		}
 	}
 	return nil
@@ -1333,11 +1514,16 @@ func (s *Scheduler) handleFailure(ctx context.Context, id core.TaskID, err error
 		ErrorMessage: security.Redact(e.Message), Force: true,
 	})
 	// The engine may still be flushing its last progress samples when Wait()
-	// returns an error. Leaving the live overlay in place made a Failed task
-	// keep reporting growing bytesDone, which hid the real state from the UI.
-	// Drop it so the API shows the committed count only (ADR-0002: core is the
-	// single task-state authority). Regression: TestHandleFailureClearsLiveProgress.
-	s.clearLiveProgress(id)
+	// returns an error. Drop the live overlay so a Failed task stops changing,
+	// but keep the last sample in task_options: the row must still show the
+	// bytes its .part file holds (ADR-0002: chunks stay the accounting
+	// authority). Regression: TestFailureKeepsPersistedProgress.
+	s.persistLiveProgress(id)
+	s.mu.Lock()
+	delete(s.liveProgress, id)
+	delete(s.liveUploaded, id)
+	delete(s.retryAttempts, id)
+	s.mu.Unlock()
 	s.emit(dbCtx, core.Event{Type: core.EventTaskFailed, TaskID: id,
 		Payload: map[string]any{"errorCode": e.Code, "message": security.Redact(e.Message)}})
 	s.log.Warn("task failed", "taskId", string(id), "code", e.Code, "error", security.Redact(e.Message))

@@ -268,8 +268,8 @@ func TestFailedChunksDriveTaskToFailed(t *testing.T) {
 	h := newHarnessAt(t, srv)
 	id := h.add(t, core.TaskOptions{MaxConnections: 1})
 	d := h.waitState(t, id, core.StateFailed, 30*time.Second)
-	if d.ErrorKind != core.KindTransient.String() {
-		t.Fatalf("error kind=%q want %q", d.ErrorKind, core.KindTransient.String())
+	if d.ErrorKind != core.KindPermanent.String() {
+		t.Fatalf("error kind=%q want %q", d.ErrorKind, core.KindPermanent.String())
 	}
 	if d.ErrorMessage == "" {
 		t.Fatal("failure must record a message")
@@ -511,27 +511,36 @@ func TestHandleFailureKeepsConcurrentCanceledState(t *testing.T) {
 	}
 }
 
-// When an engine error fails a task, stale live progress from the engine's
-// final samples must be dropped. Otherwise the API keeps showing bytesDone
-// growing on a Failed task while core's committed counter stands still.
-func TestHandleFailureClearsLiveProgress(t *testing.T) {
+// A terminal engine error must stop the task from changing, but the row must
+// still report the bytes its .part file holds. Engine-owned downloads have no
+// committed chunks, so the durable sample is the only honest progress value.
+func TestFailureKeepsPersistedProgress(t *testing.T) {
 	h := newHarness(t, 1024)
 	ctx := context.Background()
 	id := h.add(t, core.TaskOptions{MaxConnections: 1})
+	// Stop the worker first so no late clearLiveProgress can race the sample.
+	if err := h.s.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		h.s.mu.Lock()
+		_, active := h.s.active[id]
+		h.s.mu.Unlock()
+		if !active {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	total := int64(1 << 20)
+	if err := h.st.UpdateState(ctx, id, store.StateUpdate{
+		To: core.StateFailed, BytesTotal: &total, Force: true}); err != nil {
+		t.Fatal(err)
+	}
 
 	h.s.setLiveProgress(id, 4096)
 	h.s.setLiveUploaded(id, 512)
-	pre, err := h.st.GetTask(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.s.applyLiveProgress(pre)
-	if pre.BytesDone != 4096 || pre.BytesUploaded != 512 {
-		t.Fatalf("precondition: live overlay not applied: done=%d uploaded=%d",
-			pre.BytesDone, pre.BytesUploaded)
-	}
 
-	h.s.handleFailure(ctx, id, core.Err(core.E_TRANSIENT_NETWORK, "goed2k wait failed"))
+	h.s.handleFailure(ctx, id, core.Err(core.E_INTERNAL, "goed2k engine lost transfer"))
 
 	task, err := h.st.GetTask(ctx, id)
 	if err != nil {
@@ -541,8 +550,73 @@ func TestHandleFailureClearsLiveProgress(t *testing.T) {
 		t.Fatalf("state = %s, want Failed", task.State)
 	}
 	h.s.applyLiveProgress(task)
-	if task.BytesDone != 0 || task.BytesUploaded != 0 {
-		t.Fatalf("stale overlay survived failure: done=%d uploaded=%d",
+	if task.BytesDone != 4096 || task.BytesUploaded != 512 {
+		t.Fatalf("failure lost actual progress: done=%d uploaded=%d",
 			task.BytesDone, task.BytesUploaded)
+	}
+	// A fresh scheduler (restart) has no in-memory maps at all; the stored
+	// snapshot must still make the row show real progress.
+	fresh := &Scheduler{st: h.st}
+	fresh.applyLiveProgress(task)
+	if task.BytesDone != 4096 || task.BytesUploaded != 512 {
+		t.Fatalf("restart lost actual progress: done=%d uploaded=%d",
+			task.BytesDone, task.BytesUploaded)
+	}
+}
+
+// Source starvation and network resets are waits, not terminal failures. Only
+// transient errors enter the backoff loop; permanent/security errors fail.
+func TestShouldWaitForRetry(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{core.Err(core.E_TRANSIENT_NETWORK, "no sources"), true},
+		{core.Err(core.E_FLOOD_WAIT, "retry later"), true},
+		{core.Err(core.E_INTERNAL, "chunk failed permanently"), false},
+		{core.Err(core.E_CHECKSUM_MISMATCH, "bad digest"), false},
+		{core.Err(core.E_INVALID_INPUT, "bad link"), false},
+		{context.Canceled, false},
+	}
+	for _, c := range cases {
+		if got := shouldWaitForRetry(c.err); got != c.want {
+			t.Errorf("shouldWaitForRetry(%v) = %t, want %t", c.err, got, c.want)
+		}
+	}
+	if got := retryDelay(99); got != retryMaxDelay {
+		t.Fatalf("retryDelay(99) = %v, want capped %v", got, retryMaxDelay)
+	}
+}
+
+type transientTransport struct{ size int64 }
+
+func (*transientTransport) Name() string                 { return "http" }
+func (*transientTransport) Supports(*core.Resource) bool { return true }
+func (t *transientTransport) Probe(context.Context, *core.Resource) (*core.ProbeResult, error) {
+	return &core.ProbeResult{Size: t.size, Filename: "starved.bin"}, nil
+}
+func (*transientTransport) Run(context.Context, *core.Resource, core.ChunkWriter, core.Budget) error {
+	return core.Err(core.E_TRANSIENT_NETWORK, "no usable sources")
+}
+
+// A source-starved task must survive at least one backoff cycle: no Failed
+// state, no error message on the row, and still owned by a worker.
+func TestTransientFailureKeepsTaskWaiting(t *testing.T) {
+	h := newHarness(t, 4096)
+	h.s.transports.Register(&transientTransport{size: 4096})
+	id := h.add(t, core.TaskOptions{MaxConnections: 1})
+	h.waitState(t, id, core.StateRunning, 5*time.Second)
+
+	// First backoff is 2s; wait past it so a second Run has happened.
+	time.Sleep(retryBaseDelay + 500*time.Millisecond)
+	task, err := h.st.GetTask(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.State != core.StateRunning || task.ErrorMessage != "" {
+		t.Fatalf("transient error turned task into %s (%q)", task.State, task.ErrorMessage)
+	}
+	if err := h.s.Pause(context.Background(), id); err != nil {
+		t.Fatal(err)
 	}
 }

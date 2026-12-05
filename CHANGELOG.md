@@ -49,6 +49,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `force: true` / `--force`。
 
 ### Fixed
+- **瞬态网络错误改为等待重试，停机进度不再归零（2026-12-05）**：此前 `process()` 把任何
+  非取消错误都交给 `handleFailure` 置为 `Failed`，包括 `E_TRANSIENT_NETWORK`（源少、
+  KAD 超时、连接重置、引擎 Wait 异常）——与 docs/05「Running → Paused：网络暂不可用（可重试）」
+  相反。现在按 `core.ErrorKind` 分类：仅 `KindTransient` 进入有界指数退避（2s→60s）并无限期
+  等待源，任务保持 Running；校验/输入/能力等错误仍直接 Failed。分片重试次数耗尽的小修正
+  改用 `E_INTERNAL`，避免被退避循环静默重试。引擎自有下载的进度原先只在内存 overlay，
+  暂停/失败/退出时清掉后 SQLite 里仍是 0；现在每 5 秒及每次停机把最后采样写入
+  `task_options(engine_progress/engine_uploaded)`，`applyLiveProgress` 对所有状态回退到该
+  快照（不再只认 Paused），因此失败、暂停、取消、优雅停机与 daemon 重启后均显示实际进度。
+  `tasks.bytes_done` 仍由分片账本独占，展示快照不参与记账。
 - **隔离 daemon 测试的 Windows 状态库（2026-12-04）**：`TestRunServesHealthAndShutsDown`
   此前未传 `DBPath`，在 Windows 上会打开真实 `%AppData%\ud\state.db`：运行中的 daemon 锁库
   时测试启动超时，空闲时则会覆盖操作员的任务记录。现在该测试使用临时 `AppData` 与临时 DB。

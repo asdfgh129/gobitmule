@@ -268,7 +268,17 @@ stateDiagram-v2
 | PostProcessing → Completed | `.part` rename 成功 | 单事务更新状态 + 清理临时记录 |
 | 任意 → Canceled | 用户取消 | 取消 context 树、杀子进程组、清理 `.part` |
 
+**实现校准（2026-12-05）**：`KindTransient`（无源、KAD 超时、连接重置、引擎 `Wait` 异常）
+不进入 `Failed`：Scheduler 保持 worker 与 `Running` 状态，以 2s→60s 有界指数退避继续等待，
+源稀缺可以无限期等待；只有永久/安全/能力错误与「分片重试次数已耗尽」才落 `Failed`。
+`process()` 是这条分类的唯一入口，`core.ErrorKind` 是唯一分类依据。
+
 **不变式**：① 状态迁移只能由 Scheduler 发起；② 任何状态写入必须与分片进度在同一事务；③ 崩溃恢复只信任 `chunks` 表 + 实际文件校验结果，不信任内存态。
+
+> **进度展示快照（2026-12-05）**：eD2k/BT 等引擎自有传输不经过分片账本，只有引擎自己的字节计数器。
+> 调度器每 5 秒及每次停机把最后采样写进 `task_options(engine_progress/engine_uploaded)`；
+> API 在**所有**状态（Running/Paused/Failed/Canceled 与重启后）都可用该快照补足 `bytesDone`，
+> 不再只在 Paused 时读内存冻结表。快照仅用于展示，`tasks.bytes_done` 与 `chunks` 表仍由核心独占记账。
 
 > **实现校准（v0.6，2026-11-13）**：`internal/store.withTx` 在命中 `SQLITE_BUSY` /
 > `SQLITE_LOCKED` 时会重放**整个**写事务回调（最多 6 次、5ms 递增退避）。每次重放前
