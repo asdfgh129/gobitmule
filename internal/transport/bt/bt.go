@@ -13,13 +13,18 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/anacrolix/dht/v2"
+	"github.com/anacrolix/dht/v2/krpc"
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
+	pp "github.com/anacrolix/torrent/peer_protocol"
 	"github.com/anacrolix/torrent/storage"
 	"github.com/asdfgh129/gobitmule/internal/core"
 )
@@ -34,6 +39,7 @@ type Transport struct {
 	policy         SeedingPolicy
 	observer       SeedingObserver
 	manager        *SeedingManager
+	logger         *slog.Logger // optional: daemon log for peer/tracker/DHT/metadata events
 }
 
 // Option customizes the Transport at construction.
@@ -98,6 +104,14 @@ func WithLifecycleContext(ctx context.Context) Option {
 	return func(t *Transport) { t.manager = newSeedingManager(ctx) }
 }
 
+// WithLogger routes BT transport events into the daemon log. Without it the
+// anacrolix client is silent by default, which made a stalled magnet task
+// indistinguishable from a healthy one (no tracker answer, no peer dial, no
+// metadata) in the console.
+func WithLogger(l *slog.Logger) Option {
+	return func(t *Transport) { t.logger = l }
+}
+
 // Close cancels all background seeding sessions and waits for their cleanup.
 // It is safe to call more than once.
 func (t *Transport) Close() error {
@@ -136,10 +150,10 @@ func (t *Transport) Probe(ctx context.Context, r *core.Resource) (*core.ProbeRes
 		return nil, core.Err(core.E_INTERNAL, "cannot create probe dir: %v", err)
 	}
 	defer os.RemoveAll(dataDir)
-	cfg := clientConfig(r, dataDir, t.plainHandshake, t.dhtBootstrap)
+	cfg := clientConfigWithLogger(r, dataDir, t.plainHandshake, t.dhtBootstrap, t.logger)
 	// LIFO with the two defers below: cl.Close() → close storage → remove dir.
 	defer closeClientStorage(cfg)
-	cl, err := torrent.NewClient(cfg)
+	cl, err := newBTClient(cfg, t.logger)
 	if err != nil {
 		return nil, core.Err(core.E_TRANSIENT_NETWORK, "bt client init failed: %v", err)
 	}
@@ -160,8 +174,17 @@ func (t *Transport) Probe(ctx context.Context, r *core.Resource) (*core.ProbeRes
 		return nil, core.Err(core.E_RESOLVE_FAILED, "cannot add magnet: %v", err)
 	}
 	t.injectBootstrap(tor)
+	if t.logger != nil {
+		t.logger.Info("bt probe metadata fetch", "resource", r.ID, "trackers", len(spec.Trackers))
+	}
 	if err := waitInfo(ctx, tor); err != nil {
+		if t.logger != nil {
+			t.logger.Warn("bt probe metadata failed", "resource", r.ID, "error", err)
+		}
 		return nil, core.Err(core.E_RESOLVE_FAILED, "magnet metadata not available: %v", err)
+	}
+	if t.logger != nil {
+		t.logger.Info("bt probe metadata ready", "resource", r.ID, "name", tor.Name())
 	}
 	info := tor.Info()
 	name, size := pickInfoFile(info, r)
@@ -179,10 +202,11 @@ func (t *Transport) Run(ctx context.Context, r *core.Resource, w core.ChunkWrite
 		return core.Err(core.E_INTERNAL, "cannot create bt data dir: %v", err)
 	}
 
-	cfg := clientConfig(r, dataDir, t.plainHandshake, t.dhtBootstrap, t.policy)
-	cl, err := torrent.NewClient(cfg)
+	cfg := clientConfigWithLogger(r, dataDir, t.plainHandshake, t.dhtBootstrap, t.logger, t.policy)
+	cl, err := newBTClient(cfg, t.logger)
 	if err != nil {
 		_ = os.RemoveAll(dataDir)
+		closeClientStorage(cfg)
 		return core.Err(core.E_TRANSIENT_NETWORK, "bt client init failed: %v", err)
 	}
 	// A seeding session may take ownership of cl/dataDir after the download
@@ -209,8 +233,18 @@ func (t *Transport) Run(ctx context.Context, r *core.Resource, w core.ChunkWrite
 	}
 	t.injectBootstrap(tor)
 
+	if t.logger != nil {
+		t.logger.Info("bt metadata fetch", "resource", r.ID,
+			"trackers", len(spec.Trackers), "listenPort", cfg.ListenPort)
+	}
 	if err := waitInfo(ctx, tor); err != nil {
+		if t.logger != nil {
+			t.logger.Warn("bt metadata failed", "resource", r.ID, "error", err)
+		}
 		return core.Err(core.E_TRANSIENT_NETWORK, "torrent metadata unavailable: %v", err)
+	}
+	if t.logger != nil {
+		t.logger.Info("bt metadata ready", "resource", r.ID, "name", tor.Name())
 	}
 
 	file := pickFile(tor, r)
@@ -224,9 +258,24 @@ func (t *Transport) Run(ctx context.Context, r *core.Resource, w core.ChunkWrite
 	reader.SetContext(ctx)
 	reader.SetReadahead(1 << 20)
 
+	// A stalled magnet often has zero chunks for minutes. Logging a snapshot
+	// disambiguates "no peers/tracker answer" from "peers connected but no
+	// useful pieces", which is the difference between a port problem and a
+	// swarm/source problem.
+	var progressTick <-chan time.Time
+	if t.logger != nil {
+		progressTicker := time.NewTicker(10 * time.Second)
+		defer progressTicker.Stop()
+		progressTick = progressTicker.C
+	}
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		select {
+		case <-progressTick:
+			reportBTProgress(t.logger, r, tor)
+		default:
 		}
 		c, ok, err := w.Next(ctx)
 		if err != nil {
@@ -318,6 +367,15 @@ func dhtAddrIsLoopback(a net.Addr) bool {
 }
 
 func clientConfig(r *core.Resource, dataDir string, plainHandshake bool, dhtBootstrap []net.Addr, policies ...SeedingPolicy) *torrent.ClientConfig {
+	return clientConfigWithLogger(r, dataDir, plainHandshake, dhtBootstrap, nil, policies...)
+}
+
+// clientConfigWithLogger builds the config and, when logger is non-nil, wires
+// the library's structured log plus callbacks for the events that matter for a
+// stalled magnet: tracker announcements, DHT queries, peer handshakes and
+// piece bytes. All handler bodies are small and side-effect free (logging only).
+func clientConfigWithLogger(r *core.Resource, dataDir string, plainHandshake bool, dhtBootstrap []net.Addr,
+	logger *slog.Logger, policies ...SeedingPolicy) *torrent.ClientConfig {
 	// Start from the defaults so the rate limiters and other required fields are
 	// populated, then apply the BT-specific policy for this Resource.
 	cfg := torrent.NewDefaultClientConfig()
@@ -353,7 +411,10 @@ func clientConfig(r *core.Resource, dataDir string, plainHandshake bool, dhtBoot
 	cfg.Seed = false
 	cfg.PeerID = honestPeerID()
 	cfg.ListenHost = func(network string) string { return "" }
-	cfg.ListenPort = 0
+	// Keep the library default (ephemeral) here; applySeedingPolicy overrides
+	// it with bt.listenPort for every task, including leech-only downloads.
+	// A fixed inbound port is what lets a router/NAT rule and DHT advertise a
+	// reachable peer instead of scattering traffic over random high ports.
 	if plainHandshake {
 		cfg.HeaderObfuscationPolicy.Preferred = false
 	}
@@ -366,7 +427,104 @@ func clientConfig(r *core.Resource, dataDir string, plainHandshake bool, dhtBoot
 		p = policies[0]
 	}
 	applySeedingPolicy(cfg, r, p)
+	if logger != nil {
+		installBTDiagnostics(cfg, r, logger)
+	}
 	return cfg
+}
+
+// newBTClient binds a client on the configured port. Multiple simultaneous
+// BT tasks cannot all own the same port, so a busy port falls back to an
+// ephemeral one (logged) instead of failing the whole download. The FIRST task
+// keeps the configured port, which is the one the router/NAT rule maps.
+func newBTClient(cfg *torrent.ClientConfig, logger *slog.Logger) (*torrent.Client, error) {
+	cl, err := torrent.NewClient(cfg)
+	if err == nil || cfg.ListenPort <= 0 {
+		return cl, err
+	}
+	if logger != nil {
+		logger.Warn("bt listen port busy, falling back to ephemeral",
+			"port", cfg.ListenPort, "error", err)
+	}
+	cfg.ListenPort = 0
+	cl, err = torrent.NewClient(cfg)
+	return cl, err
+}
+
+// installBTDiagnostics turns on anacrolix's own slog stream and adds the
+// high-signal callbacks. Tracker URLs may carry a passkey, so only the scheme
+// and host are logged; query strings and userinfo are dropped.
+func installBTDiagnostics(cfg *torrent.ClientConfig, r *core.Resource, logger *slog.Logger) {
+	resourceID := ""
+	infoHash := r.Identity.InfoHashV1
+	if r != nil {
+		resourceID = r.ID
+	}
+	log := logger.With("engine", "bt", "resource", resourceID, "infoHash", infoHash)
+	cfg.Slogger = log
+	safeTracker := func(raw string) string {
+		if raw == "" {
+			return ""
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "<invalid-tracker-url>"
+		}
+		host := u.Hostname()
+		if u.Port() != "" {
+			host = net.JoinHostPort(host, u.Port())
+		}
+		return u.Scheme + "://" + host
+	}
+
+	cfg.DHTOnQuery = func(query *krpc.Msg, source net.Addr) bool {
+		if query != nil {
+			log.Debug("bt dht query", "query", query.Q, "from", source)
+		}
+		return true // propagate: never change routing behaviour
+	}
+	cfg.Callbacks.CompletedHandshake = func(conn *torrent.PeerConn, _ torrent.InfoHash) {
+		if conn == nil {
+			return
+		}
+		remote := ""
+		if addr := conn.RemoteAddr; addr != nil {
+			remote = addr.String()
+		}
+		log.Debug("bt peer handshake", "peer", remote)
+	}
+	cfg.Callbacks.StatusUpdated = append(cfg.Callbacks.StatusUpdated, func(ev torrent.StatusUpdatedEvent) {
+		switch ev.Event {
+		case torrent.PeerConnected:
+			log.Debug("bt peer connected", "peerID", ev.PeerId)
+		case torrent.TrackerAnnounceSuccessful:
+			log.Info("bt tracker announce ok", "tracker", safeTracker(ev.Url), "infoHash", ev.InfoHash)
+		case torrent.TrackerAnnounceError:
+			log.Warn("bt tracker announce failed", "tracker", safeTracker(ev.Url), "error", ev.Error)
+		}
+	})
+	cfg.Callbacks.ReceivedUsefulData = append(cfg.Callbacks.ReceivedUsefulData,
+		func(ev torrent.PeerMessageEvent) {
+			if ev.Message == nil || ev.Peer == nil {
+				return
+			}
+			if ev.Message.Type == pp.Piece { // log the index, never the payload
+				log.Debug("bt piece received", "index", ev.Message.Index, "length", ev.Message.Length)
+			}
+		})
+}
+
+// reportBTProgress logs a compact progress snapshot for an active magnet task.
+// Called from the download loop so a stalled task shows peer/piece counts even
+// when the library's own debug log is disabled.
+func reportBTProgress(logger *slog.Logger, r *core.Resource, tor *torrent.Torrent) {
+	if logger == nil || tor == nil {
+		return
+	}
+	st := tor.Stats()
+	logger.Debug("bt progress", "resource", r.ID,
+		"bytesCompleted", tor.BytesCompleted(), "bytesMissing", tor.BytesMissing(),
+		"piecesComplete", st.PiecesComplete, "activePeers", st.ActivePeers, "totalPeers", st.TotalPeers)
 }
 
 // closeClientStorage releases the bolt piece-completion handle that

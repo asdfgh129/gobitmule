@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,8 +56,23 @@ func RebuildResumeFromDisk(statePath, target string, fullSize int64, fileHash pr
 	}
 
 	var tr *goed2k.ClientTransferState
+	wantPath := filepath.Clean(target)
+	if decoded, err := url.QueryUnescape(wantPath); err == nil {
+		wantPath = filepath.Clean(decoded)
+	}
 	for i := range state.Transfers {
-		if filepath.Clean(state.Transfers[i].TargetPath) == filepath.Clean(target) {
+		candidate := filepath.Clean(state.Transfers[i].TargetPath)
+		if decoded, err := url.QueryUnescape(candidate); err == nil {
+			candidate = filepath.Clean(decoded)
+		}
+		// The aggregate state file holds several transfers. Match by the
+		// authoritative hash first: the target path can differ in escaping or
+		// drive-letter casing, while the hash cannot.
+		if fileHash != (protocol.Hash{}) && state.Transfers[i].Hash.Equal(fileHash) {
+			tr = &state.Transfers[i]
+			break
+		}
+		if candidate == wantPath {
 			tr = &state.Transfers[i]
 			break
 		}
@@ -162,13 +178,15 @@ func RebuildResumeFromDisk(statePath, target string, fullSize int64, fileHash pr
 		return res, nil
 	}
 
-	// Recreate the transfer record if the whole entry was lost. The hash is
-	// derived from the resume file name, which is the lower-case file hash;
-	// fileHash from the ed2k link is preferred when the caller supplied it.
+	// Recreate the transfer record if the whole entry was lost. The ed2k link
+	// hash is authoritative; only the standalone repair CLI (which has no
+	// link) falls back to the lower-case hash encoded in a legacy file name.
+	// The shared engine state file is named engine-state.json, so deriving
+	// from its name here would always fail and discard the recovered bitmap.
 	if tr == nil {
 		hash := fileHash
-		base := strings.TrimSuffix(strings.ToLower(filepath.Base(statePath)), ".json")
-		if hash.String() != strings.ToUpper(base) {
+		if hash == (protocol.Hash{}) {
+			base := strings.TrimSuffix(strings.ToLower(filepath.Base(statePath)), ".json")
 			fromName, herr := protocol.HashFromString(base)
 			if herr != nil || !strings.EqualFold(fromName.String(), base) {
 				return nil, fmt.Errorf("cannot derive transfer hash from resume file name %q", base)
@@ -223,16 +241,31 @@ func RebuildResumeFromDisk(statePath, target string, fullSize int64, fileHash pr
 // ResumeBitmapMissing reports whether a resume file has no usable transfer
 // bitmap for target — the trigger for startup self-heal. It is deliberately
 // conservative: a non-empty bitmap is left alone so a healthy resume is never
-// rescanned on every launch.
-func ResumeBitmapMissing(statePath, target string) (bool, error) {
+// rescanned on every launch. fileHash is optional and lets the aggregate
+// engine-state.json match a transfer even when its target path is spelled
+// differently.
+func ResumeBitmapMissing(statePath, target string, fileHash ...protocol.Hash) (bool, error) {
 	store := goed2k.NewFileClientStateStore(statePath)
 	state, err := store.Load()
 	if err != nil {
 		return false, fmt.Errorf("load resume state: %w", err)
 	}
+	wantPath := filepath.Clean(target)
+	if decoded, err := url.QueryUnescape(wantPath); err == nil {
+		wantPath = filepath.Clean(decoded)
+	}
+	var hash protocol.Hash
+	if len(fileHash) > 0 {
+		hash = fileHash[0]
+	}
 	for i := range state.Transfers {
 		tr := &state.Transfers[i]
-		if filepath.Clean(tr.TargetPath) != filepath.Clean(target) {
+		candidate := filepath.Clean(tr.TargetPath)
+		if decoded, err := url.QueryUnescape(candidate); err == nil {
+			candidate = filepath.Clean(decoded)
+		}
+		byHash := hash != (protocol.Hash{}) && tr.Hash.Equal(hash)
+		if !byHash && candidate != wantPath {
 			continue
 		}
 		if tr.ResumeData == nil || tr.ResumeData.Pieces.Len() == 0 || tr.ResumeData.Pieces.Count() == 0 {

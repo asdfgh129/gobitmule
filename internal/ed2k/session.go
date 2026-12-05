@@ -52,7 +52,8 @@ type Session struct {
 	friendSlots   map[string]bool
 	activeSearch  *searchTask
 	nextSearchID  uint32
-	serverUDP     *ServerUDP  // #2: server UDP socket (global search / glob sources)
+	serverUDP     *ServerUDP  // #2: CUDPSocket (global search / glob sources; random port)
+	clientUDP     *ServerUDP  // #2: CClientUDPSocket (peer UDP + KAD; configured UDP port)
 	friendList    *FriendList // #6: friends and chat identities
 	onChatMessage func(userHash protocol.Hash, text string)
 	ipFilter      *IPFilter           // #10: eMule ipfilter.dat equivalent
@@ -109,6 +110,7 @@ func NewSession(st Settings) *Session {
 	session.serverUDP.SetServerKeyHandler(func(key uint32) {
 		session.SetServerUDPKey(key, 0)
 	})
+	session.clientUDP = NewClientUDP()
 	session.initUDPReask()
 	session.initUploadQueue()
 	return session
@@ -398,6 +400,14 @@ func (s *Session) BootstrapKadFromPeer(address string) bool {
 func (s *Session) GetUDPPort() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Report the bound CClientUDPSocket port: peers and servers must see the
+	// same UDP port we advertise, even when the configured port was busy and
+	// the socket fell back to an ephemeral one.
+	if s.clientUDP != nil {
+		if port := s.clientUDP.UDPPort(); port > 0 {
+			return port
+		}
+	}
 	if s.dhtTracker != nil {
 		if port := s.dhtTracker.ListenPort(); port > 0 {
 			return port
@@ -977,21 +987,23 @@ func (s *Session) Listen() error {
 		s.mu.Unlock()
 	}
 	s.listener = listener
-	// #2: server UDP datagrams share the configured eD2k UDP port, which is the
-	// source port peers see (eMule binds CClientUDPSocket on UDPPort). The
-	// destination is always a server's TCP port + 4. A failure to bind is
-	// non-fatal: TCP search/source discovery still works.
-	if s.serverUDP != nil {
-		s.mu.Lock()
-		udpPort := s.settings.UDPPort
-		if udpPort == 0 {
-			udpPort = s.settings.ListenPort + 4
+	// eMule uses two independent UDP sockets:
+	//   CUDPSocket       -> ServerUDPPort (default random; -1 disables)
+	//   CClientUDPSocket -> UDPPort (advertised to peers/KAD; 0 disables)
+	// Keeping them separate matters: server replies are addressed to the
+	// server socket's source port, while UDP reask/KAD must come from the
+	// configured UDP port advertised in CT_EMULE_UDPPORTS and Kad HELLO.
+	s.mu.Lock()
+	serverUDPPort, clientUDPPort := s.settings.ServerUDPPort, s.settings.UDPPort
+	s.mu.Unlock()
+	if s.serverUDP != nil && serverUDPPort >= -1 && serverUDPPort <= 65535 {
+		if err := s.serverUDP.Start(serverUDPPort); err != nil {
+			debugPeerf("server udp start failed port=%d: %v", serverUDPPort, err)
 		}
-		s.mu.Unlock()
-		if udpPort >= 0 && udpPort <= 65535 {
-			if err := s.serverUDP.Start(udpPort); err != nil {
-				debugPeerf("server udp start failed port=%d: %v", udpPort, err)
-			}
+	}
+	if s.clientUDP != nil && clientUDPPort > 0 {
+		if err := s.clientUDP.Start(clientUDPPort); err != nil {
+			debugPeerf("client udp start failed port=%d: %v", clientUDPPort, err)
 		}
 	}
 	go func(l *net.TCPListener) {
@@ -1015,6 +1027,9 @@ func (s *Session) CloseListener() {
 	s.stopUPnPMapping()
 	if s.serverUDP != nil {
 		s.serverUDP.Close()
+	}
+	if s.clientUDP != nil {
+		s.clientUDP.Close()
 	}
 	if s.listener == nil {
 		return

@@ -63,7 +63,7 @@ bt:
   maxConnections: 100         # 每 torrent 总连接上限；长尾种子需要更多拨号机会
   preferPlainHandshake: true  # 明文握手优先，仍保留 MSE/PE 回退
   enableUPnP: true            # UPnP / NAT-PMP 端口映射
-  listenPort: 0               # 0 = 随机端口
+  listenPort: 6881            # 固定入站端口（TCP+UDP/DHT 共用）；端口被占用时自动回退随机端口，0 = 强制随机
   listenHost: ""              # 空 = 库默认（所有接口）；填 IP 字面量时按地址族关闭另一族监听
   # 仅当磁力链接没有 tr= 时追加，帮助纯 DHT 找不到元数据的长尾种子；显式 tr= 永不被覆盖。
   defaultTrackers:
@@ -76,7 +76,10 @@ ed2k:
   # UPnP 端口映射（默认 false，避免 opt-in 时擅自改动用户路由器）。
   enableUPnP: false
   tcpPort: 4662
+  # eMule 的 UDP Port：peer UDP 与 KAD 的对外源端口；0 = 禁用 UDP/KAD。
+  # serverUDPPort 与 eMule 的 ServerUDPPort 对应：0 = 随机端口，-1 = 禁用，>0 = 固定。
   udpPort: 4672
+  serverUDPPort: 0
   # P2P IP 黑名单（#10）：ipfilter.dat 风格文件（"起IP - 止IP , 等级 , 描述"，
   # 也接受 CIDR 与单 IP）。等级 <= ipFilterLevel 的条目会被拦截（eMule 默认 127）。
   ipFilter: ""

@@ -290,18 +290,17 @@ func (c *Client) Start() error {
 		if err != nil {
 			return
 		}
-		if tracker := c.GetDHTTracker(); tracker != nil {
-			// eMule multiplexes server/peer UDP and KAD2 on the configured
-			// port with one socket. Reusing the already bound ServerUDP
-			// connection keeps KAD2 on that port instead of falling back to
-			// an ephemeral one after a second bind fails.
-			if u := c.session.serverUDP; u != nil {
+		if tracker := c.GetDHTTracker(); tracker != nil && c.session.settings.UDPPort > 0 {
+			// eMule multiplexes peer UDP and KAD2 on CClientUDPSocket
+			// (GetUDPPort) with one socket. Server UDP is a separate socket
+			// on ServerUDPPort and must not carry KAD datagrams.
+			if u := c.session.clientUDP; u != nil {
 				if conn := u.Conn(); conn != nil && tracker.ListenPort() > 0 {
 					if err := tracker.AttachUDPConn(conn); err != nil {
 						debugPeerf("kad shared udp attach failed: %v", err)
 					} else {
 						u.SetKadHandler(tracker.HandleDatagram)
-						debugPeerf("kad shares server udp port=%d", tracker.ListenPort())
+						debugPeerf("kad shares client udp port=%d", tracker.ListenPort())
 					}
 				}
 			}
@@ -314,6 +313,11 @@ func (c *Client) Start() error {
 			if c.session.settings.EnableUPnP {
 				c.session.RefreshUPnPMapping()
 			}
+		} else if c.GetDHTTracker() != nil {
+			// eMule treats UDPPort=0 as "UDP disabled"; KAD cannot run without
+			// CClientUDPSocket, so do not silently fall back to an ephemeral
+			// port that peers would never be told about.
+			debugPeerf("kad disabled: UDPPort=0")
 		}
 		c.started = true
 		go c.loop()

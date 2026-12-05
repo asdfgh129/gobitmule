@@ -130,6 +130,28 @@ func applySeedingPolicy(cfg *torrent.ClientConfig, r *core.Resource, p SeedingPo
 	// behaviour of WBS 7 so the 9 L3 loopback cases stay byte-for-byte stable.
 	cfg.NoDHT = private
 	cfg.DisablePEX = private
+	// The inbound port is a transport concern, not an upload-etiquette one:
+	// leech-only tasks also need a stable, router-mappable port for DHT and
+	// peer callbacks. Applying it unfixed (old behaviour) scattered traffic
+	// over random high ports and made the configured UDP rule see zero hits.
+	if p.ListenPort > 0 {
+		cfg.ListenPort = p.ListenPort
+	}
+	if p.ListenHost != "" {
+		host := p.ListenHost
+		if ip := net.ParseIP(host); ip != nil {
+			// anacrolix binds one socket per address family and uses the
+			// SAME ListenHost value for tcp4/tcp6/udp4/udp6. An IPv4
+			// literal is not bindable on a tcp6 socket, so restrict the
+			// client to the family the operator actually configured.
+			if ip.To4() != nil {
+				cfg.DisableIPv6 = true
+			} else {
+				cfg.DisableIPv4 = true
+			}
+		}
+		cfg.ListenHost = func(string) string { return host }
+	}
 	if on {
 		cfg.NoDHT = private || !p.EnableDHT
 		cfg.DisablePEX = private || !p.EnablePEX
@@ -150,25 +172,6 @@ func applySeedingPolicy(cfg *torrent.ClientConfig, r *core.Resource, p SeedingPo
 		}
 		if conns > 0 {
 			cfg.EstablishedConnsPerTorrent = conns
-		}
-		if p.ListenPort > 0 {
-			cfg.ListenPort = p.ListenPort
-		}
-		if p.ListenHost != "" {
-			host := p.ListenHost
-			if ip := net.ParseIP(host); ip != nil {
-				// anacrolix binds one socket per address family and uses the
-				// SAME ListenHost value for tcp4/tcp6/udp4/udp6. An IPv4
-				// literal is not bindable on a tcp6 socket (NewClient fails
-				// with "no suitable address found"), so restrict the client to
-				// the family the operator actually configured.
-				if ip.To4() != nil {
-					cfg.DisableIPv6 = true
-				} else {
-					cfg.DisableIPv4 = true
-				}
-			}
-			cfg.ListenHost = func(string) string { return host }
 		}
 		return
 	}

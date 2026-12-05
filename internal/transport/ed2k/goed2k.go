@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/asdfgh129/gobitmule/internal/core"
@@ -117,6 +118,10 @@ type engine interface {
 	AddLink(linkValue, outputDir string, initialPeers []string) (transferHandle, string, error)
 	Wait() error
 	Stop() error
+	// RemoveTransfer cancels ONE transfer without tearing down the shared
+	// engine. Production calls it on task cancel/completion; offline fakes
+	// implement it as a no-op so the zero-network tests stay tiny.
+	RemoveTransfer(hashHex string) error
 }
 
 // realEngine wraps *goed2k.Client to satisfy engine.
@@ -134,6 +139,13 @@ func (e *realEngine) AddLink(link, out string, initialPeers []string) (transferH
 	h, path, err := e.c.AddLinkWithSources(link, out, initialPeers)
 	return h, path, err // goed2k.TransferHandle satisfies transferHandle
 }
+func (e *realEngine) RemoveTransfer(hashHex string) error {
+	hash, err := protocol.HashFromString(hashHex)
+	if err != nil {
+		return err
+	}
+	return e.c.RemoveTransfer(hash, false)
+}
 func (e *realEngine) SetStatePath(path string)    { e.c.SetStatePath(path) }
 func (e *realEngine) LoadState(path string) error { return e.c.LoadState(path) }
 
@@ -145,8 +157,11 @@ type engineFactory func() (engine, error)
 // KAD nodes.dat / server.met are explicit (ADR-0030 / ED-02); ListenPort/UDPPort
 // mirror the lab peer ports (209 eMule uses 31969 / 41296).
 type Goed2kConfig struct {
-	ListenPort      int
-	UDPPort         int
+	ListenPort int
+	UDPPort    int // eMule GetUDPPort: peer UDP + KAD
+	// ServerUDPPort mirrors eMule's separate ServerUDPPort: 0 = random,
+	// -1 = disabled. It is deliberately not the same as UDPPort.
+	ServerUDPPort   int
 	OutputDir       string       // controlled dir for completed files
 	NodesDat        string       // optional KAD bootstrap file
 	ServerMet       string       // optional eD2k server list
@@ -172,19 +187,111 @@ type Goed2kConfig struct {
 }
 
 // Goed2kDownloader implements Downloader by driving the forked goed2k engine.
+//
+// ONE engine per daemon process (production). Every eD2k task used to build
+// its own Client, so each one tried to bind TCP 54662 / UDP 54672: the first
+// won, every later task fell back to an ephemeral port, and the router rule
+// for the configured UDP port saw zero packets. A single long-lived Client
+// binds the ports exactly once and holds every transfer in one Session, which
+// also fixes inbound peer routing (one listener, one hash->transfer map).
+// Task cancel/finish therefore removes only that transfer; the engine stops
+// when the daemon closes the transport registry.
+//
+// The injected-factory seam keeps one engine per Open for offline tests: they
+// assert per-task Stop semantics and never touch a real socket.
 type Goed2kDownloader struct {
 	cfg     Goed2kConfig
 	factory engineFactory
+	shared  bool
+
+	mu     sync.Mutex
+	engine engine
+
+	// Shared mode has ONE aggregate resume file for every transfer. Two task
+	// starts must not read-modify-write it concurrently, or the second pass
+	// overwrites the first task's recovered bitmap.
+	resumeMu sync.Mutex
 }
 
-// NewGoed2kDownloader builds the production Downloader.
+// NewGoed2kDownloader builds the production Downloader with a shared engine.
 func NewGoed2kDownloader(cfg Goed2kConfig) *Goed2kDownloader {
-	return &Goed2kDownloader{cfg: cfg, factory: defaultEngineFactory(cfg)}
+	return &Goed2kDownloader{cfg: cfg, factory: defaultEngineFactory(cfg), shared: true}
 }
 
 // newGoed2kDownloaderWithFactory is the offline test seam.
 func newGoed2kDownloaderWithFactory(cfg Goed2kConfig, f engineFactory) *Goed2kDownloader {
 	return &Goed2kDownloader{cfg: cfg, factory: f}
+}
+
+// Close tears down the shared engine at daemon shutdown. It is intentionally
+// NOT part of the Downloader interface: only the production owner calls it.
+func (d *Goed2kDownloader) Close() error {
+	if d == nil || !d.shared {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.engine == nil {
+		return nil
+	}
+	eng := d.engine
+	d.engine = nil
+	return eng.Stop()
+}
+
+// acquireEngine returns the shared engine (production) or a fresh one (tests).
+// The returned release function cancels only the caller's transfer when the
+// engine is shared; injected engines keep their old Stop-on-exit semantics.
+func (d *Goed2kDownloader) acquireEngine(ctx context.Context) (engine, func(hashHex string), error) {
+	if !d.shared {
+		eng, err := d.factory()
+		if err != nil {
+			return nil, nil, err
+		}
+		return eng, func(string) { _ = eng.Stop() }, nil
+	}
+	select {
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	default:
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.engine == nil {
+		eng, err := d.factory()
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := d.prepareEngine(eng); err != nil {
+			_ = eng.Stop()
+			return nil, nil, err
+		}
+		d.engine = eng
+		if d.cfg.Logger != nil {
+			d.cfg.Logger.Info("ed2k shared engine started", "tcpPort", d.cfg.ListenPort, "udpPort", d.cfg.UDPPort)
+		}
+	}
+	eng := d.engine
+	return eng, func(hashHex string) { _ = eng.RemoveTransfer(hashHex) }, nil
+}
+
+// prepareEngine loads the bootstrap files and starts the engine's single
+// listener. shared mode calls it exactly once, when the engine is created.
+func (d *Goed2kDownloader) prepareEngine(eng engine) error {
+	if d.cfg.NodesDat != "" {
+		if err := eng.LoadDHTNodesDat(d.cfg.NodesDat); err != nil {
+			return core.Err(core.E_TRANSIENT_NETWORK, "KAD nodes.dat load failed: %v", err)
+		}
+	}
+	if d.cfg.ServerMet != "" {
+		if err := eng.ConnectServerMet(d.cfg.ServerMet); err != nil {
+			return core.Err(core.E_TRANSIENT_NETWORK, "server.met connect failed: %v", err)
+		}
+	}
+	if err := eng.Start(); err != nil {
+		return core.Err(core.E_TRANSIENT_NETWORK, "goed2k start failed: %v", err)
+	}
+	return nil
 }
 
 // restoreUserIdentity gives the engine back the user hash it used last run,
@@ -200,7 +307,7 @@ func restoreUserIdentity(c *goed2k.Client, cfg Goed2kConfig) {
 	if c == nil || cfg.StateDir == "" {
 		return
 	}
-	paths, err := filepath.Glob(filepath.Join(cfg.StateDir, "*.json"))
+	paths, err := resumeStateFiles(cfg)
 	if err != nil || len(paths) == 0 {
 		return
 	}
@@ -217,6 +324,40 @@ func restoreUserIdentity(c *goed2k.Client, cfg Goed2kConfig) {
 		}
 		return
 	}
+}
+
+// resumeStatePath is the state file an engine stores its transfer bitmaps in.
+// Shared mode uses ONE aggregate file: the engine's autosave writes its whole
+// transfer set to the stateStore path, so per-task files would overwrite each
+// other and lose every task's progress except the last one. The injected
+// factory path (offline tests) keeps the historical per-hash files.
+func resumeStatePath(cfg Goed2kConfig, hashHex string) string {
+	if cfg.StateDir == "" {
+		return ""
+	}
+	if hashHex == "" {
+		return filepath.Join(cfg.StateDir, "engine-state.json")
+	}
+	return filepath.Join(cfg.StateDir, strings.ToLower(hashHex)+".json")
+}
+
+// resumeStateFiles lists readable state files, covering both the legacy
+// per-hash layout and the shared aggregate layout.
+func resumeStateFiles(cfg Goed2kConfig) ([]string, error) {
+	paths, err := filepath.Glob(filepath.Join(cfg.StateDir, "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	aggregate := resumeStatePath(cfg, "")
+	ordered := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p == aggregate {
+			ordered = append([]string{p}, ordered...)
+		} else {
+			ordered = append(ordered, p)
+		}
+	}
+	return ordered, nil
 }
 
 // dropStaleTransferResume drops ONE hash's resume record when the bitmap no
@@ -309,6 +450,7 @@ func defaultEngineFactory(cfg Goed2kConfig) engineFactory {
 		if cfg.UDPPort > 0 {
 			st.UDPPort = cfg.UDPPort
 		}
+		st.ServerUDPPort = cfg.ServerUDPPort // 0 = random, -1 = disabled
 		st.EnableDHT = cfg.NodesDat != ""
 		st.EnableObfuscation = cfg.Obfuscation // ED-05: opt-in via config.ED2K.Obfuscation
 		st.SecureIdent = cfg.SecureIdent       // #5: opt-in via config.ED2K.SecureIdent; peers need this to trust our credit
@@ -386,25 +528,20 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 	}
 	link := buildFileLink(name, size, r.Identity.ED2KFileHash)
 
-	eng, err := d.factory()
+	eng, release, err := d.acquireEngine(ctx)
 	if err != nil {
 		return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "goed2k engine init failed: %v", err)
 	}
-	if d.cfg.NodesDat != "" {
-		if err := eng.LoadDHTNodesDat(d.cfg.NodesDat); err != nil {
-			_ = eng.Stop()
-			return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "KAD nodes.dat load failed: %v", err)
+	hashHex := strings.ToLower(r.Identity.ED2KFileHash)
+	// Bootstrap files and Start belong to the ENGINE, not to a task. Replaying
+	// them for every task on a shared Client would reconnect to server.met and
+	// re-read nodes.dat once per download. The injected-factory tests keep the
+	// original per-Open path because each Open gets a fresh engine there.
+	if !d.shared {
+		if err := d.prepareEngine(eng); err != nil {
+			release(hashHex)
+			return nil, 0, err
 		}
-	}
-	if d.cfg.ServerMet != "" {
-		if err := eng.ConnectServerMet(d.cfg.ServerMet); err != nil {
-			_ = eng.Stop()
-			return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "server.met connect failed: %v", err)
-		}
-	}
-	if err := eng.Start(); err != nil {
-		_ = eng.Stop()
-		return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "goed2k start failed: %v", err)
 	}
 	// Restore the engine's own progress before registering the link. The resume
 	// file only carries the piece bitmap of this transfer; the task state and
@@ -412,8 +549,16 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 	// AddLink return the already-restored transfer instead of a fresh one.
 	if d.cfg.StateDir != "" {
 		if se, ok := eng.(statefulEngine); ok {
-			statePath := filepath.Join(d.cfg.StateDir, strings.ToLower(r.Identity.ED2KFileHash)+".json")
+			fileHash, herr := protocol.HashFromString(r.Identity.ED2KFileHash)
+			statePath := resumeStatePath(d.cfg, hashHex)
+			if d.shared {
+				statePath = resumeStatePath(d.cfg, "")
+			}
 			partPath := filepath.Join(d.cfg.OutputDir, name)
+			// Serialize the whole read-modify-write of the shared resume file.
+			// Scheduler starts tasks concurrently; without this the second
+			// task's self-heal can overwrite the first one's recovered bitmap.
+			d.resumeMu.Lock()
 			// A piece bitmap is only meaningful for the file it was written
 			// into. A task recreated with another output dir (or after the
 			// file was removed) would "resume" as complete against an empty
@@ -424,23 +569,20 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 			// BEFORE LoadState reads it. A healthy bitmap is left untouched, so a
 			// normal launch never pays a disk scan. The link's full size and hash
 			// make rebuild possible even when the whole transfer record was lost.
-			if missing, merr := ResumeBitmapMissing(statePath, partPath); merr != nil {
+			if missing, merr := ResumeBitmapMissing(statePath, partPath, fileHash); merr != nil {
 				if d.cfg.Logger != nil {
 					d.cfg.Logger.Warn("ed2k resume bitmap check failed", "path", statePath, "error", merr)
 				}
-			} else if missing {
-				fileHash, herr := protocol.HashFromString(r.Identity.ED2KFileHash)
-				if herr == nil {
-					if repaired, rerr := RebuildResumeFromDisk(statePath, partPath, size,
-						fileHash, true, d.cfg.Logger); rerr != nil {
-						if d.cfg.Logger != nil {
-							d.cfg.Logger.Warn("ed2k resume self-heal failed; starting from zero",
-								"path", statePath, "error", rerr)
-						}
-					} else if d.cfg.Logger != nil && repaired.Changed {
-						d.cfg.Logger.Info("ed2k resume self-healed from disk",
-							"file", name, "pieces", repaired.Matched, "bytes", repaired.BytesRecovered)
+			} else if missing && herr == nil {
+				if repaired, rerr := RebuildResumeFromDisk(statePath, partPath, size,
+					fileHash, true, d.cfg.Logger); rerr != nil {
+					if d.cfg.Logger != nil {
+						d.cfg.Logger.Warn("ed2k resume self-heal failed; starting from zero",
+							"path", statePath, "error", rerr)
 					}
+				} else if d.cfg.Logger != nil && repaired.Changed {
+					d.cfg.Logger.Info("ed2k resume self-healed from disk",
+						"file", name, "pieces", repaired.Matched, "bytes", repaired.BytesRecovered)
 				}
 			}
 			se.SetStatePath(statePath)
@@ -448,6 +590,7 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 				d.cfg.Logger.Warn("ed2k resume state load failed; starting from zero",
 					"path", statePath, "error", lerr)
 			}
+			d.resumeMu.Unlock()
 		}
 	}
 	// Search results embed their observed peers in the link; the resolver
@@ -455,7 +598,7 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 	// source query so the first bytes do not depend on server/KAD round trips.
 	handle, _, err := eng.AddLink(link, d.cfg.OutputDir, r.Identity.ED2KSources)
 	if err != nil {
-		_ = eng.Stop()
+		release(hashHex)
 		return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "goed2k AddLink failed: %v", err)
 	}
 	// A resumed engine state may persist pause=true from a previous session
@@ -486,16 +629,26 @@ func (d *Goed2kDownloader) open(ctx context.Context, r *core.Resource,
 	// a task looks stuck at 0 bytes.
 	logged := false
 
-	// Wait() has no ctx; run it in a goroutine so cancellation is honored.
-	waitErr := make(chan error, 1)
-	go func() { waitErr <- eng.Wait() }()
+	// Shared engine: Wait() means "ALL transfers finished", which would never
+	// fire while any other task is still running. Poll this transfer's handle
+	// instead. The injected-factory path keeps the original Wait() semantics.
+	var waitErr <-chan error
+	if !d.shared {
+		ch := make(chan error, 1)
+		waitErr = ch
+		go func() { ch <- eng.Wait() }()
+	}
 
 	// Sample the engine while it runs: this byte counter is the only progress
 	// signal available before the whole file completes, so it feeds both the
 	// scheduler overlay (report) and the debug log (change-only, 1s cadence).
 	var tickCh <-chan time.Time
-	if report != nil || upload != nil || d.cfg.Logger != nil {
-		ticker := time.NewTicker(time.Second)
+	if d.shared || report != nil || upload != nil || d.cfg.Logger != nil {
+		interval := time.Second
+		if d.shared {
+			interval = 250 * time.Millisecond // completion polling on the shared engine
+		}
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		tickCh = ticker.C
 	}
@@ -503,11 +656,11 @@ waitLoop:
 	for {
 		select {
 		case <-ctx.Done():
-			_ = eng.Stop()
+			release(hashHex)
 			return nil, 0, ctx.Err()
 		case err := <-waitErr:
 			if err != nil {
-				_ = eng.Stop()
+				release(hashHex)
 				return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "goed2k wait failed: %v", err)
 			}
 			break waitLoop
@@ -525,24 +678,27 @@ waitLoop:
 					d.cfg.Logger.Debug("ed2k engine progress", "bytesDone", done)
 				}
 			}
+			if d.shared && handle.IsFinished() {
+				break waitLoop
+			}
 		}
 	}
 	reportEngineProgress(report, handle)
 	reportEngineUpload(upload, handle)
 
 	if !handle.IsFinished() {
-		_ = eng.Stop()
+		release(hashHex)
 		return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "goed2k transfer not finished after Wait")
 	}
 	f := handle.GetFile()
 	if f == nil {
-		_ = eng.Stop()
+		release(hashHex)
 		return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "goed2k completed file has no reader")
 	}
-	// The completed file stays on disk after engine Stop; reopen by path so the
-	// reader is independent of the engine's own *os.File lifecycle.
+	// The completed file stays on disk; reopen by path so the reader is
+	// independent of the engine handle's own *os.File lifecycle.
 	path := f.Name()
-	_ = eng.Stop()
+	release(hashHex)
 	rf, err := os.Open(path)
 	if err != nil {
 		return nil, 0, core.Err(core.E_TRANSIENT_NETWORK, "reopen completed eD2k file failed: %v", err)

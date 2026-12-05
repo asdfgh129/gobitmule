@@ -8,15 +8,20 @@ import (
 )
 
 type Settings struct {
-	Logger      *slog.Logger
-	UserAgent   protocol.Hash
-	ModName     string
-	ClientName  string
-	ListenPort  int
-	UDPPort     int
-	EnableDHT   bool
-	EnableUPnP  bool
-	SecureIdent bool
+	Logger     *slog.Logger
+	UserAgent  protocol.Hash
+	ModName    string
+	ClientName string
+	ListenPort int
+	// UDPPort is the eMule "UDP Port": the source port peers and KAD nodes
+	// see (CClientUDPSocket). 0 disables that socket, exactly like eMule.
+	UDPPort int
+	// ServerUDPPort is eMule's separate ServerUDPPort setting. 0 means a
+	// random port (eMule INI default -1/0xFFFF), -1 disables server UDP.
+	ServerUDPPort int
+	EnableDHT     bool
+	EnableUPnP    bool
+	SecureIdent   bool
 	// IPFilterPath is an eMule ipfilter.dat-style file (#10); the level
 	// defaults to 127 when the config leaves it at zero. Empty disables it.
 	IPFilterPath  string

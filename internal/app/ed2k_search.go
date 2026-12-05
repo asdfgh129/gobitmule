@@ -63,6 +63,7 @@ func (a *ed2kSearchAdapter) ensureClient() (*goed2k.Client, error) {
 	st := goed2k.NewSettings()
 	st.ListenPort = dedicatedPort(cfg.TCPPort)
 	st.UDPPort = dedicatedPort(cfg.UDPPort)
+	st.ServerUDPPort = cfg.ServerUDPPort
 	st.EnableDHT = cfg.NodesDat != ""
 	st.SecureIdent = cfg.SecureIdent
 	st.EnableObfuscation = cfg.Obfuscation

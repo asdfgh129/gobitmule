@@ -330,6 +330,7 @@ func Run(ctx context.Context, opts Options) error {
 		bttransport.WithSeedingPolicy(bttransport.SeedingFromConfig(cfg.BT)),
 		bttransport.WithSeedingObserver(newSeedingObserver(st, log)),
 		bttransport.WithLifecycleContext(ctx),
+		bttransport.WithLogger(log),
 	}
 	if cfg.BT.PreferPlainHandshake {
 		btOpts = append(btOpts, bttransport.WithPlainHandshake())
@@ -349,14 +350,15 @@ func Run(ctx context.Context, opts Options) error {
 		// enabled flag is now consulted in open(), which is the dispatch point,
 		// and a disabled engine fails explicitly there (fail-closed).
 		downloader := ed2ktransport.NewGoed2kDownloader(ed2ktransport.Goed2kConfig{
-			ListenPort:  cfg.ED2K.TCPPort,
-			UDPPort:     cfg.ED2K.UDPPort,
-			OutputDir:   cfg.ED2K.OutputDir,
-			NodesDat:    cfg.ED2K.NodesDat,
-			ServerMet:   cfg.ED2K.ServerMet,
-			Obfuscation: cfg.ED2K.Obfuscation,
-			SecureIdent: cfg.ED2K.SecureIdent,
-			EnableUPnP:  cfg.ED2K.EnableUPnP,
+			ListenPort:    cfg.ED2K.TCPPort,
+			UDPPort:       cfg.ED2K.UDPPort,
+			ServerUDPPort: cfg.ED2K.ServerUDPPort,
+			OutputDir:     cfg.ED2K.OutputDir,
+			NodesDat:      cfg.ED2K.NodesDat,
+			ServerMet:     cfg.ED2K.ServerMet,
+			Obfuscation:   cfg.ED2K.Obfuscation,
+			SecureIdent:   cfg.ED2K.SecureIdent,
+			EnableUPnP:    cfg.ED2K.EnableUPnP,
 			// #10 / #11: the block list and spam keywords are optional files.
 			IPFilterPath:   cfg.ED2K.IPFilter,
 			IPFilterLevel:  cfg.ED2K.IPFilterLevel,

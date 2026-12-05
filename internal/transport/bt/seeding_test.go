@@ -384,3 +384,23 @@ func TestNewSessionCountersAreNilSafe(t *testing.T) {
 	}
 	s.closeFn() // must not panic without a client
 }
+
+// A leech-only task must still honour the configured inbound port: DHT and
+// peer callbacks are transport concerns, not upload etiquette. The previous
+// "only when seeding" gate made every leech task fall back to a random port
+// and the router's fixed UDP rule saw zero packets.
+func TestClientConfigLeechUsesConfiguredListenPort(t *testing.T) {
+	r := seedTestResource(false)
+	p := SeedingPolicy{ListenPort: 6881}
+	cfg := clientConfig(r, t.TempDir(), false, nil, p)
+	closeTestClientConfig(t, cfg)
+	if cfg.ListenPort != 6881 {
+		t.Fatalf("leech listenPort = %d, want 6881", cfg.ListenPort)
+	}
+	if !cfg.NoUpload || cfg.Seed {
+		t.Fatal("configuring a listen port must not enable seeding")
+	}
+	if !cfg.NoDefaultPortForwarding {
+		t.Fatal("configuring a listen port must not open a NAT mapping")
+	}
+}

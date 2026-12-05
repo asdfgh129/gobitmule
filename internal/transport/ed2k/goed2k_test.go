@@ -48,7 +48,8 @@ func (e *fakeEngine) Wait() error {
 	}
 	return e.waitErr
 }
-func (e *fakeEngine) Stop() error { e.stopped = true; return nil }
+func (e *fakeEngine) Stop() error                 { e.stopped = true; return nil }
+func (e *fakeEngine) RemoveTransfer(string) error { return nil }
 func (e *fakeEngine) AddLink(link, _ string, peers []string) (transferHandle, string, error) {
 	e.addedLink = link
 	e.addedPeers = append([]string(nil), peers...)
@@ -289,5 +290,72 @@ func TestBuildFileLink(t *testing.T) {
 	}
 	if strings.Contains(got, "a b&c") {
 		t.Fatalf("name must be escaped: %q", got)
+	}
+}
+
+// Production shares ONE engine so TCP/UDP listen ports are bound once. Fake
+// factories return a fresh engine per Open, so this test constructs the shared
+// downloader directly and counts factory/removal calls.
+type countingEngine struct {
+	fakeEngine
+	starts   int
+	removals []string
+}
+
+func (e *countingEngine) Start() error { e.starts++; return e.startErr }
+func (e *countingEngine) RemoveTransfer(hash string) error {
+	e.removals = append(e.removals, hash)
+	return nil
+}
+
+func TestSharedEngineReusedAcrossTasks(t *testing.T) {
+	h1, _ := completedHandle(t, []byte("aaaa"))
+	h2, _ := completedHandle(t, []byte("bbbb"))
+	eng := &countingEngine{fakeEngine: fakeEngine{handle: h1}}
+	var mu sync.Mutex
+	made := 0
+	dl := &Goed2kDownloader{
+		cfg:    Goed2kConfig{OutputDir: t.TempDir()},
+		shared: true,
+		factory: func() (engine, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			made++
+			return eng, nil
+		},
+	}
+	r1 := &core.Resource{Kind: core.KindED2K,
+		Files:    []core.ResourceFile{{Path: "one.bin", Size: 4, Selected: true}},
+		Identity: core.ProtocolIdentity{ED2KFileHash: strings.Repeat("ab", 16)}}
+	r2 := &core.Resource{Kind: core.KindED2K,
+		Files:    []core.ResourceFile{{Path: "two.bin", Size: 4, Selected: true}},
+		Identity: core.ProtocolIdentity{ED2KFileHash: strings.Repeat("cd", 16)}}
+	// Both handles are pre-completed; the second task uses its own handle.
+	eng.handle = h1
+	rd1, _, err := dl.Open(context.Background(), r1)
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+	_ = rd1.Close()
+	eng.handle = h2
+	rd2, _, err := dl.Open(context.Background(), r2)
+	if err != nil {
+		t.Fatalf("second Open: %v", err)
+	}
+	_ = rd2.Close()
+	if made != 1 {
+		t.Fatalf("factory called %d times, want 1 (single shared engine)", made)
+	}
+	if eng.starts != 1 {
+		t.Fatalf("Start called %d times, want 1", eng.starts)
+	}
+	if len(eng.removals) != 2 {
+		t.Fatalf("RemoveTransfer calls=%v, want one per task", eng.removals)
+	}
+	if err := dl.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !eng.stopped {
+		t.Fatal("Close must stop the shared engine")
 	}
 }

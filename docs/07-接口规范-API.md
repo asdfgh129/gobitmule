@@ -181,7 +181,8 @@
 | GET / POST | `/ed2k/kad` · `/ed2k/kad/nodes` | KAD 路由表快照 / 添加引导节点。**2026-11-24 新增** |
 
 > **eD2k 配置热更新（2026-11-24，2026-11-27 扩项）**：`PATCH /config` 除原有的运行时键外，还接受
-> `ed2k.enabled`、`ed2k.tcpPort`、`ed2k.udpPort`、`ed2k.outputDir`、`ed2k.nodesDat`、
+> `ed2k.enabled`、`ed2k.tcpPort`、`ed2k.udpPort`、`ed2k.serverUDPPort`（0=随机 / -1=禁用 / >0=固定，
+> 对应 eMule `ServerUDPPort`）、`ed2k.outputDir`、`ed2k.nodesDat`、
 > `ed2k.serverMet`、`ed2k.obfuscation`、`ed2k.secureIdent`、`ed2k.enableUPnP`、
 > `ed2k.ipFilter`、`ed2k.ipFilterLevel`（0..255）、`ed2k.spamFilter`；这些键会只重写
 > `config.yaml` 的 `ed2k:` 段（保留注释与其他键），搜索与服务器/KAD 页面立即生效，

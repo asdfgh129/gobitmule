@@ -86,7 +86,12 @@ type ED2KConfig struct {
 	// mutates the user's router; #15 wires this through to the engine.
 	EnableUPnP bool `yaml:"enableUPnP" json:"enableUPnP"`
 	TCPPort    int  `yaml:"tcpPort" json:"tcpPort"`
-	UDPPort    int  `yaml:"udpPort" json:"udpPort"`
+	// UDPPort is the eMule "UDP Port": the source port peers and KAD see.
+	// 0 disables client UDP (and therefore KAD), matching eMule.
+	UDPPort int `yaml:"udpPort" json:"udpPort"`
+	// ServerUDPPort is eMule's separate ServerUDPPort. 0 = random port
+	// (eMule INI default -1/0xFFFF), -1 = server UDP disabled.
+	ServerUDPPort int `yaml:"serverUDPPort" json:"serverUDPPort"`
 	// IPFilter is an ipfilter.dat-style peer block list (#10); IPFilterLevel
 	// selects which range levels are blocked (eMule default 127).
 	IPFilter      string `yaml:"ipFilter" json:"ipFilter"`
@@ -425,14 +430,14 @@ func Defaults() Config {
 			PeerID: "-UD0000-", EnableDHT: true, EnablePEX: true,
 			SeedEnabled: true, SeedRatio: 1.0, SeedTimeMinutes: 60,
 			MaxUploadSlots: 8, MaxConnections: 100, PreferPlainHandshake: true,
-			EnableUPnP: true, ListenPort: 0,
+			EnableUPnP: true, ListenPort: 6881,
 			DefaultTrackers: []string{
 				"udp://tracker.opentrackr.org:1337/announce",
 				"udp://open.stealth.si:80/announce",
 				"udp://tracker.torrent.eu.org:451/announce",
 			},
 		},
-		ED2K: ED2KConfig{Obfuscation: true, SecureIdent: true, EnableUPnP: false, TCPPort: 4662, UDPPort: 4672, IPFilterLevel: 127},
+		ED2K: ED2KConfig{Obfuscation: true, SecureIdent: true, EnableUPnP: false, TCPPort: 4662, UDPPort: 4672, ServerUDPPort: 0, IPFilterLevel: 127},
 		Plugins: PluginsConfig{
 			VerifySignature: true, Runtime: "goja", ReloadInterval: "30s",
 		},
@@ -556,6 +561,12 @@ func applyEnv(c *Config) {
 			c.BT.ListenPort = n
 		}
 	}
+	if v := os.Getenv("UD_ED2K_SERVER_UDP_PORT"); v != "" {
+		// eMule-compatible semantics: -1 = random, 0 = disabled, >0 = fixed.
+		if n, err := strconv.Atoi(v); err == nil && n >= -1 && n <= 65535 {
+			c.ED2K.ServerUDPPort = n
+		}
+	}
 	if v := os.Getenv("UD_BT_DEFAULT_TRACKERS"); v != "" {
 		var trackers []string
 		for _, item := range strings.Split(v, ",") {
@@ -654,9 +665,9 @@ func (c Config) Validate() error {
 		if c.BT.MaxUploadSlots < 1 {
 			return errors.New("bt.maxUploadSlots must be >= 1")
 		}
-		if c.BT.ListenPort < 0 || c.BT.ListenPort > 65535 {
-			return errors.New("bt.listenPort must be within 0..65535")
-		}
+	}
+	if c.BT.ListenPort < 0 || c.BT.ListenPort > 65535 {
+		return errors.New("bt.listenPort must be within 0..65535")
 	}
 	if c.TempSuffix == "" || strings.ContainsAny(c.TempSuffix, "/\\") {
 		return errors.New("tempSuffix must be a simple suffix like .part")
@@ -902,16 +913,22 @@ func (m *Manager) patchLocked(kv map[string]any) (Config, func(Config), error) {
 			default:
 				next.ED2K.EnableUPnP = b
 			}
-		case "ed2k.tcpPort", "ed2k.udpPort", "ed2k.ipFilterLevel":
+		case "ed2k.tcpPort", "ed2k.udpPort", "ed2k.serverUDPPort", "ed2k.ipFilterLevel":
 			n, err := strconv.Atoi(s)
-			if err != nil || n < 0 || n > 65535 {
-				return m.cfg, nil, fmt.Errorf("invalid %s (must be 0..65535)", k)
+			minPort := 0
+			if k == "ed2k.serverUDPPort" {
+				minPort = -1 // eMule: -1 = random, 0 = disabled, >0 = fixed
+			}
+			if err != nil || n < minPort || n > 65535 {
+				return m.cfg, nil, fmt.Errorf("invalid %s (must be %d..65535)", k, minPort)
 			}
 			switch k {
 			case "ed2k.tcpPort":
 				next.ED2K.TCPPort = n
 			case "ed2k.udpPort":
 				next.ED2K.UDPPort = n
+			case "ed2k.serverUDPPort":
+				next.ED2K.ServerUDPPort = n
 			default:
 				if n > 255 {
 					return m.cfg, nil, fmt.Errorf("invalid ed2k.ipFilterLevel (must be 0..255)")

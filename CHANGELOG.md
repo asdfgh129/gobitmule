@@ -49,6 +49,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `force: true` / `--force`。
 
 ### Fixed
+- **重启后 eD2k 任务进度归零（2026-12-05）**：共享引擎把所有 transfer 的位图写进同一个
+  `ed2k-resume/engine-state.json`，但多任务同时启动时对该文件的「读取—自愈—写回」没有
+  串行化，后启动的任务会覆盖前一个刚恢复的位图；同时 `RebuildResumeFromDisk` 在聚合文件
+  名不是 hash 时错误地尝试从文件名派生 hash，导致整条 transfer 记录无法重建。现在续传
+  读写互斥，重建优先使用 ed2k 链接里的权威 hash，并按 hash/path 双条件匹配 transfer。
+  另外调度器的 `engine_progress` / `engine_uploaded` 快照改为只增不减：新引擎加载位图前
+  短暂上报 0，不再把磁盘上的真实进度从任务列表抹掉。新增 2 个回归测试。
+- **按 eMule 源码校正 TCP/UDP 端口语义（2026-12-05）**：对照 eMule `ListenSocket.cpp`、
+  `ClientUDPSocket.cpp`、`UDPSocket.cpp` 与 `Preferences.cpp` 后确认：eMule 的 TCP 端口只用于
+  入站监听（出站 TCP 用临时端口）；界面上的 UDP Port 绑定 `CClientUDPSocket`，承载 peer UDP
+  与 KAD；服务器 UDP 走**独立的** `ServerUDPPort`，eMule 默认 `-1/0xFFFF`，即随机端口。
+  本项目此前把 `ed2k.udpPort` 同时用于服务器 UDP，并在注释里误写「server UDP = TCP+4」。
+  现在拆为两个 socket：`ed2k.udpPort`（peer reask + KAD，仍是 54672/4672，路由器规则继续
+  命中）与新增 `ed2k.serverUDPPort`（0=随机 / -1=禁用 / >0=固定，环境变量
+  `UD_ED2K_SERVER_UDP_PORT`）。`udpPort=0` 现在与 eMule 一致表示禁用 UDP/KAD，不再回退
+  `listenPort+4`。KAD socket 改为附着到 client UDP，`GetUDPPort()` 上报实际绑定端口。
+  新增双 socket 绑定单测。
+- **eD2k 进程内单一引擎根治 54662/54672 端口竞争（2026-12-05）**：此前每个下载任务都创建
+  独立 `Client`/`Session`，各自绑定 TCP 54662 与 UDP 54672。第一个任务拿到固定端口，其余
+  任务回退到临时端口；对外广告的 TCP/UDP 端口与实际 socket 不一致，路由器针对 54672 的
+  规则命中为 0。现在生产路径改为**每个 daemon 一个长生命周期引擎**，所有 eD2k 任务共用
+  同一个 `Session`（同一 TCP listener / ServerUDP / Kad socket，入站连接按文件 hash 正确
+  归属）；bootstrap 只做一次，任务取消/完成只 `RemoveTransfer(hash)`，daemon 停机才停引擎。
+  续传位图改为**单一聚合状态文件** `ed2k-resume/engine-state.json`，避免多任务 autosave
+  互相覆盖；`restoreUserIdentity` 同时兼容旧的 per-hash 文件。共享模式用 `IsFinished()`
+  轮询本任务，不再调用会等待所有 transfer 的 `Wait()`。新增共享引擎复用单测。
+- **BT 固定监听端口并补齐传输层日志（2026-12-05）**：`bt.listenPort` 原先只在「做种开启」
+  时生效，leech-only 与 Probe 恒用随机高位端口，路由器/DHT 无法稳定映射。现在该端口对
+  所有 BT 任务（含 leech-only）生效，默认 6881（TCP/uTP/DHT 共用），端口被占用时自动
+  回退随机端口并告警。新增 `bt.WithLogger` 把 anacrolix 内部日志与 tracker 应答、DHT 查询、
+  peer 握手/断连、piece 接收、metadata 阶段接入 daemon 结构化日志；tracker URL 只记
+  scheme+host，避免 passkey 泄露。下载循环每 10 秒输出一次 piece/peer 快照，用于区分
+  「无源」与「有 peer 但无数据」。端口范围校验不再依赖 `seedEnabled`。新增 leech 固定端口测试。
 - **瞬态网络错误改为等待重试，停机进度不再归零（2026-12-05）**：此前 `process()` 把任何
   非取消错误都交给 `handleFailure` 置为 `Failed`，包括 `E_TRANSIENT_NETWORK`（源少、
   KAD 超时、连接重置、引擎 Wait 异常）——与 docs/05「Running → Paused：网络暂不可用（可重试）」

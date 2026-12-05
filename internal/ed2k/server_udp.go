@@ -1,9 +1,14 @@
 package goed2k
 
-// #2: eD2k server UDP transport. eMule binds the server UDP socket at TCP
-// port + 4 and uses it for global searches and glob source requests, with an
-// optional RC4 envelope keyed by the server's UDP key. This file owns that
-// socket and feeds decoded results back into the session.
+// #2: eD2k UDP transports. eMule uses TWO UDP sockets:
+//   - CUDPSocket (server UDP) binds GetServerUDPPort(), which defaults to a
+//     random port (INI -1 / 0xFFFF -> 0), and carries global searches and glob
+//     source requests with an optional RC4 envelope keyed by the server's UDP
+//     key.
+//   - CClientUDPSocket binds GetUDPPort() (the port shown in Preferences) and
+//     carries peer datagrams (UDP reask) and KAD2. Both are demultiplexed by
+//     the first protocol byte.
+// This file owns both sockets; serverMode selects which parser applies.
 
 import (
 	"fmt"
@@ -42,13 +47,17 @@ func (s UDPTrafficStats) recordAnswerOpcode(op byte) UDPTrafficStats {
 // server's UDP endpoint; baseKey==0 means plaintext (server did not supply a
 // UDP key), matching eMule's IsServerCryptLayerUDPEnabled()==false path.
 type ServerUDP struct {
-	mu        sync.Mutex
-	conn      *net.UDPConn
-	baseKey   uint32
-	stopCh    chan struct{}
-	once      sync.Once
-	onResults func(protocol.Hash, []protocol.Endpoint)
-	onSearch  func([]serverproto.SharedFileEntry)
+	mu      sync.Mutex
+	conn    *net.UDPConn
+	baseKey uint32
+	stopCh  chan struct{}
+	once    sync.Once
+	// serverMode selects the eMule CUDPSocket parser (server opcodes, RC4
+	// envelope, crypt-ping key). When false the socket is CClientUDPSocket:
+	// only peer reask acks and KAD2 datagrams are consumed.
+	serverMode bool
+	onResults  func(protocol.Hash, []protocol.Endpoint)
+	onSearch   func([]serverproto.SharedFileEntry)
 	// onServerKey is called with a key learned from an OP_GLOBSERVSTATRES
 	// crypt-ping answer. eMule installs those with SetServerKeyUDP(), which
 	// binds the key to our current public IP without extra validation.
@@ -66,6 +75,12 @@ type ServerUDP struct {
 }
 
 func NewServerUDP() *ServerUDP {
+	return &ServerUDP{stopCh: make(chan struct{}), serverMode: true}
+}
+
+// NewClientUDP builds the eMule CClientUDPSocket equivalent: bound to the
+// configured UDP port, carrying peer UDP and KAD2 traffic (never server UDP).
+func NewClientUDP() *ServerUDP {
 	return &ServerUDP{stopCh: make(chan struct{})}
 }
 
@@ -145,7 +160,7 @@ func (u *ServerUDP) SendToPeer(addr *net.UDPAddr, datagram []byte) bool {
 	}
 	_, err := conn.WriteToUDP(datagram, addr)
 	if err != nil {
-		logx.Debug("server udp -> reask send failed", "to", addr.String(), "err", err.Error())
+		logx.Debug("client udp -> reask send failed", "to", addr.String(), "err", err.Error())
 		return false
 	}
 	return true
@@ -275,9 +290,16 @@ func (u *ServerUDP) readLoop(conn *net.UDPConn,
 				if !ok {
 					rank = 0 // OP_QUEUEFULL means "queue closed", handled as rank 0
 				}
-				debugPeerf("server udp <- peer reask ack from=%s rank=%d", addr.String(), rank)
+				debugPeerf("client udp <- peer reask ack from=%s rank=%d", addr.String(), rank)
 				onAck(addr.String(), rank)
 			}
+			continue
+		}
+		// CClientUDPSocket never parses server packets. Keeping the demux in
+		// one read loop avoids duplicating the KAD/reask path, but a peer
+		// datagram must not be counted as a server answer or decrypted with
+		// the server key.
+		if !u.serverMode {
 			continue
 		}
 		// Read the key per datagram: OP_SERVERIDENT installs it after the

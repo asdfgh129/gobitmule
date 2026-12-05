@@ -114,7 +114,7 @@ HTTP Range 性能基准），三者与 `internal/interop/` 同属**测试 / 证�
 | `internal/ed2k/protocol/client/aich.go` | `OP_AICHREQUEST` / `OP_AICHANSWER`，含 16 字节拒绝应答 |
 | `internal/ed2k/protocol/kad/packets.go` | `KADEMLIA_CALLBACK_REQ`（`0x52`，34 字节）/ `FIND_BUDDY_REQ`（`0x51`）/ `FIND_BUDDY_RES`（`0x5A`） |
 | `internal/ed2k/secure_ident.go` | 会话级持久 RSA 1024 身份与双向挑战状态机 |
-| `internal/ed2k/server_udp.go` | Server UDP 套接字（绑定 `ed2k.udpPort`，逐包取 key） |
+| `internal/ed2k/server_udp.go` | 两个 UDP socket：`CUDPSocket`（`ed2k.serverUDPPort`，默认随机，逐包取 server key）与 `CClientUDPSocket`（`ed2k.udpPort`，peer reask + KAD） |
 | `internal/ed2k/friend_list.go` / `collection.go` / `ipfilter.go` / `preview.go` / `search_rating.go` | 好友持久化、Collection 读写、P2P IP 过滤、part 级预览、搜索结果评分 |
 | `internal/scheduler/bandwidth_schedule.go` | 分时限速窗口（`Limiter.ApplyAt`，30s 评估） |
 

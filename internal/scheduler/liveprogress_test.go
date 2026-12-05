@@ -137,3 +137,31 @@ func TestApplyLiveProgressOverlay(t *testing.T) {
 		t.Fatalf("negative live progress stored as %d", got)
 	}
 }
+
+// A restarted engine reports 0 before its resume bitmap is loaded. That fresh
+// sample must not overwrite the durable snapshot, and the task list must keep
+// showing the last known progress until the engine catches up.
+func TestEngineProgressSnapshotNeverRollsBack(t *testing.T) {
+	h := newHarness(t, 1<<20)
+	id := h.add(t, core.TaskOptions{})
+	ctx := context.Background()
+	if err := h.st.SetOption(ctx, id, engineProgressOptionKey, "4096"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.SetOption(ctx, id, engineUploadedOptionKey, "512"); err != nil {
+		t.Fatal(err)
+	}
+	fresh := &Scheduler{st: h.st}
+	fresh.setLiveProgress(id, 0)
+	fresh.setLiveUploaded(id, 0)
+
+	storedDone, storedUploaded := fresh.storedProgress(id)
+	if storedDone != 4096 || storedUploaded != 512 {
+		t.Fatalf("zero engine sample erased snapshot: done=%d uploaded=%d", storedDone, storedUploaded)
+	}
+	task := &core.Task{ID: id, BytesDone: 0, BytesTotal: 1 << 20}
+	fresh.applyLiveProgress(task)
+	if task.BytesDone != 4096 || task.BytesUploaded != 512 {
+		t.Fatalf("restart display rolled back: done=%d uploaded=%d", task.BytesDone, task.BytesUploaded)
+	}
+}

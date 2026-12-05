@@ -21,10 +21,12 @@ const udpReaskIntervalMS = int64(60000)
 // reaskMu guards Peer.QueueRank / Peer.LastReask, which are read on the UDP
 // receive loop and written from the transfer tick.
 func (s *Session) initUDPReask() {
-	if s.serverUDP == nil {
+	// eMule receives peer reask acks on CClientUDPSocket (GetUDPPort), not
+	// on the server UDP socket.
+	if s.clientUDP == nil {
 		return
 	}
-	s.serverUDP.SetReaskAckHandler(s.onUDPReaskAck)
+	s.clientUDP.SetReaskAckHandler(s.onUDPReaskAck)
 }
 
 func (s *Session) onUDPReaskAck(addr string, rank uint16) {
@@ -53,7 +55,7 @@ func (s *Session) onUDPReaskAck(addr string, rank uint16) {
 }
 
 func (t *Transfer) maybeUDPReask(now int64) {
-	if t == nil || t.session == nil || t.session.serverUDP == nil {
+	if t == nil || t.session == nil || t.session.clientUDP == nil {
 		return
 	}
 	s := t.session
@@ -76,7 +78,7 @@ func (t *Transfer) maybeUDPReask(now int64) {
 			continue
 		}
 		addr := &net.UDPAddr{IP: ip, Port: int(p.UDPPort)}
-		if s.serverUDP.SendToPeer(addr, clientproto.UDPReaskFilePing(t.hash)) {
+		if s.clientUDP.SendToPeer(addr, clientproto.UDPReaskFilePing(t.hash)) {
 			debugPeerf("udp reask -> %s rank=%d hash=%s", addr.String(), p.QueueRank, t.hash.String())
 		}
 	}

@@ -71,6 +71,16 @@ func New(downloader Downloader) *Transport {
 // fork registration.
 func NewWithDownloader(d Downloader) *Transport { return New(d) }
 
+// Close stops the production Downloader's long-lived engine when the daemon
+// tears down its transport registry. Injected test downloaders without Close
+// are skipped, so offline tests keep their per-Open lifecycle.
+func (t *Transport) Close() error {
+	if c, ok := t.downloader.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
+
 func (t *Transport) Name() string { return "ed2k" }
 
 func (t *Transport) Supports(r *core.Resource) bool {

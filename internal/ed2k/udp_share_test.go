@@ -9,9 +9,9 @@ import (
 	kadproto "github.com/asdfgh129/gobitmule/internal/ed2k/protocol/kad"
 )
 
-// eMule multiplexes KAD2 and server/peer UDP on one socket. Verify the demux
-// before relying on a shared socket to keep the configured port free of a
-// second bind.
+// eMule multiplexes KAD2 and peer UDP on CClientUDPSocket; server UDP uses a
+// separate socket. The demux is shared by both socket modes, so verify that a
+// KAD marker is routed to KAD and a server packet stays on the server path.
 func TestServerUDPDispatchesKadDatagrams(t *testing.T) {
 	u := NewServerUDP()
 	if err := u.Start(0); err != nil {
@@ -129,5 +129,43 @@ func TestDHTTrackerProcessesDatagramsFromSharedSocket(t *testing.T) {
 	}
 	if opcode != kadproto.BootstrapResOp {
 		t.Fatalf("kad answer opcode = 0x%02x, want bootstrap response", opcode)
+	}
+}
+
+// eMule CClientUDPSocket (GetUDPPort) and CUDPSocket (ServerUDPPort) are
+// distinct sockets. The project must not collapse them onto one port: server
+// answers go to the server socket's source port, while peers and KAD expect
+// the advertised UDP port.
+func TestSessionBindsSeparateServerAndClientUDPPorts(t *testing.T) {
+	st := NewSettings()
+	st.ListenPort = 0 // ephemeral TCP listener; this test only cares about UDP
+	st.UDPPort = 0
+	st.ServerUDPPort = 0 // eMule default: random server UDP port
+	s := NewSession(st)
+	defer s.CloseListener()
+
+	// Reserve a free port for the advertised client UDP socket. The server
+	// socket stays on a random port, exactly like eMule INI -1/0xFFFF.
+	probe, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("reserve udp port: %v", err)
+	}
+	clientPort := probe.LocalAddr().(*net.UDPAddr).Port
+	_ = probe.Close()
+
+	s.settings.UDPPort = clientPort
+	if err := s.Listen(); err != nil {
+		t.Fatalf("session listen: %v", err)
+	}
+	serverPort := s.serverUDP.UDPPort()
+	gotClientPort := s.clientUDP.UDPPort()
+	if serverPort == 0 || gotClientPort == 0 {
+		t.Fatalf("udp sockets not bound: server=%d client=%d", serverPort, gotClientPort)
+	}
+	if serverPort == gotClientPort {
+		t.Fatalf("server and client UDP share port %d; eMule uses two sockets", serverPort)
+	}
+	if gotClientPort != clientPort {
+		t.Fatalf("client udp port = %d, want configured %d", gotClientPort, clientPort)
 	}
 }

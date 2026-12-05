@@ -142,3 +142,43 @@ func TestRebuildRejectsCorruptFullFile(t *testing.T) {
 		t.Fatal("expected rebuild to reject mismatched file hash")
 	}
 }
+
+// The shared engine stores every transfer in engine-state.json. Recovery must
+// use the hash from the ed2k link instead of trying to parse "engine-state"
+// as a hash, otherwise the transfer record is never recreated and the task
+// restarts from zero even though the part file still holds its bytes.
+func TestRebuildAggregateStateUsesLinkHash(t *testing.T) {
+	dir := t.TempDir()
+	hash := protocol.MustHashFromString("86C5B709D0FC796297824BF534F19245")
+	statePath := filepath.Join(dir, "engine-state.json")
+	partPath := filepath.Join(dir, "movie.bin")
+
+	onDisk := int(goed2k.PieceSize) + 100
+	full := 3 * int(goed2k.PieceSize)
+	data := make([]byte, onDisk)
+	for i := 0; i < int(goed2k.PieceSize); i++ {
+		data[i] = 'A'
+	}
+	for i := int(goed2k.PieceSize); i < onDisk; i++ {
+		data[i] = 'B'
+	}
+	if err := os.WriteFile(partPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestState(t, statePath)
+
+	res, err := RebuildResumeFromDisk(statePath, partPath, int64(full), hash, true, nil)
+	if err != nil {
+		t.Fatalf("RebuildResumeFromDisk on aggregate state: %v", err)
+	}
+	if res.Matched != 1 {
+		t.Fatalf("matched = %d, want 1", res.Matched)
+	}
+	state, err := goed2k.NewFileClientStateStore(statePath).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Transfers) != 1 || !state.Transfers[0].Hash.Equal(hash) {
+		t.Fatalf("recreated transfer = %+v, want hash %s", state.Transfers, hash.String())
+	}
+}

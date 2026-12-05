@@ -547,6 +547,16 @@ func (s *Scheduler) persistLiveProgress(id core.TaskID) {
 	if !okDone && !okUploaded {
 		return
 	}
+	// A freshly restarted engine can briefly report zero before its resume
+	// bitmap is loaded. Never let that lower sample erase the durable progress
+	// snapshot: it is the only thing the UI has while no engine is running.
+	storedDone, storedUploaded := s.storedProgress(id)
+	if done < storedDone {
+		done = storedDone
+	}
+	if uploaded < storedUploaded {
+		uploaded = storedUploaded
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if okDone {
@@ -674,13 +684,16 @@ func (s *Scheduler) applyLiveProgress(t *core.Task) {
 	// restart): fall back to the durable sample for every state, not just
 	// Paused. An engine-owned transfer has no committed chunks, so without
 	// this the UI shows 0 even though .part holds gigabytes.
-	if (!ok || !okUploaded) && s.st != nil && t.BytesTotal > t.BytesDone {
+	if s.st != nil && t.BytesTotal > t.BytesDone {
 		storedDone, storedUploaded := s.storedProgress(t.ID)
-		if !ok {
-			live, ok = storedDone, storedDone > 0
+		// Take the maximum of the current engine sample and the durable
+		// snapshot. A new engine starts at zero until its resume is loaded;
+		// the UI must keep showing the bytes already on disk.
+		if storedDone > live {
+			live, ok = storedDone, true
 		}
-		if !okUploaded {
-			uploaded, okUploaded = storedUploaded, storedUploaded > 0
+		if storedUploaded > uploaded {
+			uploaded, okUploaded = storedUploaded, true
 		}
 	}
 	if okUploaded && uploaded > t.BytesUploaded {
